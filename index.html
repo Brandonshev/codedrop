@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>CodeDrop</title>
+<style>
+  :root {
+    --bg: #f4f2ee; --panel: #ffffff; --text: #1c1b19; --muted: #6d6a63;
+    --line: #d9d5cc; --accent: #1f5f4a; --accent-text: #ffffff; --bad: #a3321f; --ok: #1f5f4a;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #151614; --panel: #1e201d; --text: #ecebe6; --muted: #9a988f;
+      --line: #33362f; --accent: #6fc3a3; --accent-text: #10201a; --bad: #f08a75; --ok: #6fc3a3;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; background: var(--bg); color: var(--text);
+    font: 15px/1.5 -apple-system, "Segoe UI", system-ui, sans-serif;
+    display: flex; justify-content: center; padding: 48px 20px;
+  }
+  main { width: 100%; max-width: 640px; }
+  header { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 20px; }
+  h1 { font-size: 20px; margin: 0; font-weight: 650; letter-spacing: -0.01em; }
+  .ver { color: var(--muted); font: 12px ui-monospace, Menlo, Consolas, monospace; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 20px; }
+  label { display: block; font-size: 13px; color: var(--muted); margin: 14px 0 6px; }
+  label:first-child { margin-top: 0; }
+  input, textarea {
+    width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--line);
+    border-radius: 7px; padding: 10px 12px; font: 14px ui-monospace, Menlo, Consolas, monospace;
+  }
+  textarea { min-height: 220px; resize: vertical; display: block; }
+  input:focus, textarea:focus, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+  button {
+    border: 1px solid var(--line); background: transparent; color: var(--text);
+    border-radius: 7px; padding: 9px 14px; font: inherit; font-size: 14px; cursor: pointer;
+  }
+  button:hover { border-color: var(--muted); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); font-weight: 600; }
+  button:disabled { opacity: 0.5; cursor: default; }
+  .spacer { flex: 1; }
+  .status { min-height: 21px; margin-top: 12px; font-size: 13px; color: var(--muted); }
+  .status.bad { color: var(--bad); }
+  .status.ok { color: var(--ok); }
+  .help { font-size: 13px; color: var(--muted); margin: 14px 0 0; }
+  .help a, .link { color: var(--accent); }
+  .link { background: none; border: 0; padding: 0; font-size: 13px; text-decoration: underline; cursor: pointer; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>CodeDrop</h1>
+    <span class="ver" id="ver"></span>
+  </header>
+
+  <!-- First-time setup on this device -->
+  <form class="panel" id="setup" hidden autocomplete="off">
+    <label for="token">GitHub token (Gists: read and write)</label>
+    <input id="token" type="password" placeholder="github_pat_..." required spellcheck="false">
+    <label for="setupPw">Password</label>
+    <input id="setupPw" type="password" required minlength="8" placeholder="Same password on every device">
+    <div class="row"><button class="primary" type="submit">Set up this device</button></div>
+    <div class="status" id="setupStatus"></div>
+    <p class="help">
+      One-time per device. Make a token at
+      <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">GitHub &rarr; Fine-grained tokens</a>:
+      Account permissions &rarr; Gists &rarr; Read and write. Nothing else needed.
+      The token is stored in this browser only, encrypted with your password.
+    </p>
+  </form>
+
+  <!-- Returning visit: password gate -->
+  <form class="panel" id="unlock" hidden autocomplete="off">
+    <label for="unlockPw">Password</label>
+    <input id="unlockPw" type="password" required>
+    <div class="row">
+      <button class="primary" type="submit">Unlock</button>
+      <span class="spacer"></span>
+      <button class="link" type="button" id="reset">Reset this device</button>
+    </div>
+    <div class="status" id="unlockStatus"></div>
+  </form>
+
+  <!-- The drop itself -->
+  <section class="panel" id="app" hidden>
+    <textarea id="text" spellcheck="false" placeholder="Paste a code here, then Save. Open this page on the other computer and hit Copy."></textarea>
+    <div class="row">
+      <button class="primary" id="save" title="Ctrl/Cmd + Enter">Save</button>
+      <button id="pasteSave">Paste &amp; save</button>
+      <button id="copy">Copy</button>
+      <button id="refresh">Refresh</button>
+      <span class="spacer"></span>
+      <button id="clear">Clear</button>
+      <button id="lock">Lock</button>
+    </div>
+    <div class="status" id="status"></div>
+  </section>
+</main>
+
+<script>
+(() => {
+  'use strict';
+  const VERSION = '1.0.0';
+  const FILE = 'codedrop.json';           // filename inside the gist
+  const LS_TOKEN = 'codedrop.token';      // token, encrypted with the password
+  const LS_GIST = 'codedrop.gist';        // gist id
+  const API = 'https://api.github.com';
+  const ITERATIONS = 600000;
+
+  const $ = id => document.getElementById(id);
+  $('ver').textContent = 'v' + VERSION;
+
+  let token = null, password = null, gistId = null, dirty = false, busy = false;
+
+  // ---------- storage (guarded: can throw in some contexts) ----------
+  const ls = {
+    get(k) { try { return localStorage.getItem(k); } catch { return null; } },
+    set(k, v) { try { localStorage.setItem(k, v); return true; } catch { return false; } },
+    del(k) { try { localStorage.removeItem(k); } catch {} }
+  };
+
+  // ---------- crypto: PBKDF2 -> AES-GCM, all in the browser ----------
+  const enc = new TextEncoder(), dec = new TextDecoder();
+  const b64 = bytes => { let s = ''; for (const b of new Uint8Array(bytes)) s += String.fromCharCode(b); return btoa(s); };
+  const unb64 = str => Uint8Array.from(atob(str), c => c.charCodeAt(0));
+
+  async function deriveKey(pw, salt) {
+    const base = await crypto.subtle.importKey('raw', enc.encode(pw), 'PBKDF2', false, ['deriveKey']);
+    return crypto.subtle.deriveKey(
+      { name: 'PBKDF2', salt, iterations: ITERATIONS, hash: 'SHA-256' },
+      base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+  }
+  async function encrypt(text, pw) {
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const key = await deriveKey(pw, salt);
+    const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, enc.encode(text));
+    return JSON.stringify({ v: 1, salt: b64(salt), iv: b64(iv), ct: b64(ct), at: new Date().toISOString() });
+  }
+  async function decrypt(json, pw) {   // throws on wrong password
+    const o = JSON.parse(json);
+    const key = await deriveKey(pw, unb64(o.salt));
+    const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(o.iv) }, key, unb64(o.ct));
+    return { text: dec.decode(pt), at: o.at };
+  }
+
+  // ---------- GitHub gist API ----------
+  async function gh(path, opts = {}, tok = token) {
+    const res = await fetch(API + path, {
+      ...opts, cache: 'no-store',
+      headers: {
+        'Accept': 'application/vnd.github+json',
+        'Authorization': 'Bearer ' + tok,
+        'X-GitHub-Api-Version': '2022-11-28',
+        ...(opts.body ? { 'Content-Type': 'application/json' } : {})
+      }
+    });
+    if (!res.ok) {
+      const e = new Error('GitHub ' + res.status); e.status = res.status; throw e;
+    }
+    return res.json();
+  }
+  async function findGist(tok) {
+    for (let page = 1; page <= 10; page++) {
+      const list = await gh(`/gists?per_page=100&page=${page}`, {}, tok);
+      const hit = list.find(g => g.files && g.files[FILE]);
+      if (hit) return hit.id;
+      if (list.length < 100) break;
+    }
+    return null;
+  }
+  async function readGist(id, tok) {
+    const g = await gh('/gists/' + id, {}, tok);
+    const f = g.files && g.files[FILE];
+    if (!f) { const e = new Error('missing file'); e.status = 404; throw e; }
+    if (f.truncated) return (await fetch(f.raw_url, { cache: 'no-store' })).text();
+    return f.content;
+  }
+  const createGist = (content, tok) => gh('/gists', {
+    method: 'POST',
+    body: JSON.stringify({ description: 'CodeDrop (encrypted)', public: false, files: { [FILE]: { content } } })
+  }, tok);
+  const writeGist = content => gh('/gists/' + gistId, {
+    method: 'PATCH', body: JSON.stringify({ files: { [FILE]: { content } } })
+  });
+
+  function explain(e) {
+    if (e && e.status === 401) return 'GitHub rejected the token (expired or revoked?). Reset this device and add a new one.';
+    if (e && (e.status === 403 || e.status === 404)) return 'The token cannot reach gists. It needs Gists: read and write.';
+    if (e && e.name === 'TypeError') return 'Could not reach GitHub. Check your connection.';
+    return 'Something went wrong (' + (e && e.message || e) + ').';
+  }
+
+  // ---------- screens ----------
+  function show(id) { for (const s of ['setup', 'unlock', 'app']) $(s).hidden = s !== id; }
+  function say(el, msg, kind = '') { el.textContent = msg; el.className = 'status' + (kind ? ' ' + kind : ''); }
+  const status = (msg, kind) => say($('status'), msg, kind);
+  const when = iso => iso ? new Date(iso).toLocaleString() : 'unknown time';
+
+  // ---------- first-time setup ----------
+  $('setup').addEventListener('submit', async ev => {
+    ev.preventDefault();
+    const tok = $('token').value.trim(), pw = $('setupPw').value;
+    const st = $('setupStatus');
+    say(st, 'Checking token...');
+    try {
+      let id = await findGist(tok), text = '', at = null;
+      if (id) {
+        try { ({ text, at } = await decrypt(await readGist(id, tok), pw)); }
+        catch (e) {
+          if (e.status) throw e;
+          return say(st, 'A drop already exists and this is not its password. Use the same password as your other device.', 'bad');
+        }
+      } else {
+        id = (await createGist(await encrypt('', pw), tok)).id;
+      }
+      if (!ls.set(LS_TOKEN, await encrypt(tok, pw))) {
+        return say(st, 'This browser is blocking local storage, so the device cannot be remembered.', 'bad');
+      }
+      ls.set(LS_GIST, id);
+      token = tok; password = pw; gistId = id;
+      $('token').value = ''; $('setupPw').value = '';
+      openApp(text, at);
+    } catch (e) { say(st, explain(e), 'bad'); }
+  });
+
+  // ---------- unlock ----------
+  $('unlock').addEventListener('submit', async ev => {
+    ev.preventDefault();
+    const pw = $('unlockPw').value, st = $('unlockStatus');
+    say(st, 'Unlocking...');
+    try { token = (await decrypt(ls.get(LS_TOKEN), pw)).text; }
+    catch { return say(st, 'Wrong password.', 'bad'); }
+    password = pw; gistId = ls.get(LS_GIST);
+    $('unlockPw').value = ''; say(st, '');
+    openApp('', null);
+    await load();
+  });
+
+  $('reset').addEventListener('click', () => {
+    if (!confirm('Forget the token on this device? Your saved drop on GitHub is not deleted.')) return;
+    ls.del(LS_TOKEN); ls.del(LS_GIST);
+    show('setup');
+  });
+
+  // ---------- main app ----------
+  function openApp(text, at) {
+    show('app');
+    $('text').value = text; dirty = false;
+    status(at ? 'Last saved ' + when(at) : 'Ready.');
+    $('text').focus();
+  }
+  function setBusy(b) {
+    busy = b;
+    for (const id of ['save', 'pasteSave', 'refresh', 'clear']) $(id).disabled = b;
+  }
+
+  async function load() {
+    if (busy) return;
+    setBusy(true); status('Loading...');
+    try {
+      if (!gistId) gistId = await findGist(token);
+      if (!gistId) { status('Nothing saved yet.'); return; }
+      let raw;
+      try { raw = await readGist(gistId, token); }
+      catch (e) {
+        if (e.status !== 404) throw e;
+        gistId = await findGist(token);             // gist was deleted or replaced
+        if (!gistId) { ls.del(LS_GIST); status('Nothing saved yet.'); return; }
+        raw = await readGist(gistId, token);
+      }
+      ls.set(LS_GIST, gistId);
+      const { text, at } = await decrypt(raw, password);
+      $('text').value = text; dirty = false;
+      status(text ? 'Loaded. Last saved ' + when(at) : 'Empty. Last saved ' + when(at));
+    } catch (e) {
+      status(e.status || e.name === 'TypeError' ? explain(e)
+        : 'The saved drop was encrypted with a different password.', 'bad');
+    } finally { setBusy(false); }
+  }
+
+  async function save() {
+    if (busy) return;
+    setBusy(true); status('Saving...');
+    try {
+      const content = await encrypt($('text').value, password);
+      if (gistId) {
+        try { await writeGist(content); }
+        catch (e) { if (e.status !== 404) throw e; gistId = null; }
+      }
+      if (!gistId) { gistId = (await createGist(content, token)).id; ls.set(LS_GIST, gistId); }
+      dirty = false;
+      status('Saved ' + new Date().toLocaleTimeString() + '. Open this page on the other computer.', 'ok');
+    } catch (e) { status(explain(e), 'bad'); }
+    finally { setBusy(false); }
+  }
+
+  async function copyText() {
+    const t = $('text').value;
+    if (!t) return status('Nothing to copy.');
+    try { await navigator.clipboard.writeText(t); }
+    catch { $('text').select(); document.execCommand('copy'); }
+    status('Copied to clipboard.', 'ok');
+  }
+
+  $('text').addEventListener('input', () => { dirty = true; status('Unsaved changes.'); });
+  $('text').addEventListener('keydown', e => {
+    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); save(); }
+  });
+  $('save').addEventListener('click', save);
+  $('copy').addEventListener('click', copyText);
+  $('refresh').addEventListener('click', load);
+  $('pasteSave').addEventListener('click', async () => {
+    try { $('text').value = await navigator.clipboard.readText(); }
+    catch { return status('The browser blocked clipboard access. Paste with Ctrl/Cmd + V, then Save.', 'bad'); }
+    await save();
+  });
+  $('clear').addEventListener('click', async () => { $('text').value = ''; await save(); });
+  $('lock').addEventListener('click', () => {
+    token = password = null; $('text').value = '';
+    show('unlock'); $('unlockPw').focus();
+  });
+  // Pull the latest when you switch back to the tab, unless you have unsaved typing.
+  window.addEventListener('focus', () => { if (token && !dirty && !$('app').hidden) load(); });
+
+  // ---------- start ----------
+  if (!window.crypto || !crypto.subtle) {
+    show('setup'); say($('setupStatus'), 'This browser cannot do the encryption this page needs (needs HTTPS and a modern browser).', 'bad');
+  } else if (ls.get(LS_TOKEN)) { show('unlock'); $('unlockPw').focus(); }
+  else { show('setup'); $('token').focus(); }
+})();
+</script>
+</body>
+</html>
