@@ -1,10 +1,17 @@
 # CodeDrop
 
-Paste a code on one computer, copy it on another. A single static page hosted on GitHub Pages.
+Paste a code on one computer, copy it on another. Open the page, type the password, done.
 
+- `index.html` is the whole site, hosted on GitHub Pages.
 - Text is encrypted in the browser (PBKDF2 + AES-GCM) with your password before it leaves the device.
-- The encrypted blob is stored in a secret gist on your own GitHub account (`codedrop.json`).
-- Each device needs a one-time setup: a fine-grained GitHub token with **Gists: read and write**, plus the password.
-- No secrets live in this repo.
+- `server/` is a tiny storage server (Python standard library, no dependencies) that keeps the one encrypted blob. It never sees the password or the plain text.
+- The server sits behind a Cloudflare tunnel. Tunnel credentials are not in this repo.
 
-Version: v1.0.0
+## Server
+
+Files live in `/opt/codedrop`, data in `/var/lib/codedrop`, services are `codedrop` and `codedrop-tunnel`.
+
+- Forgot the password: `sudo rm /var/lib/codedrop/*` then open the page and set a new one.
+- Remove it entirely: `sudo systemctl disable --now codedrop codedrop-tunnel`.
+
+Version: v2.0.0

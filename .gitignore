@@ -1,3 +1,6 @@
 .DS_Store
 .env
 *.local
+tunnel.json
+tunnel.yml
+*.pem

@@ -1,0 +1,21 @@
+[Unit]
+Description=CodeDrop storage server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=codedrop
+StateDirectory=codedrop
+ExecStart=/usr/bin/python3 /opt/codedrop/server.py
+Restart=always
+RestartSec=5
+# Hard caps so this can never crowd out anything else on the box
+MemoryMax=48M
+CPUQuota=20%
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

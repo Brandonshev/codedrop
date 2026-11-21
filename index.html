@@ -47,9 +47,6 @@
   .status { min-height: 21px; margin-top: 12px; font-size: 13px; color: var(--muted); }
   .status.bad { color: var(--bad); }
   .status.ok { color: var(--ok); }
-  .help { font-size: 13px; color: var(--muted); margin: 14px 0 0; }
-  .help a, .link { color: var(--accent); }
-  .link { background: none; border: 0; padding: 0; font-size: 13px; text-decoration: underline; cursor: pointer; }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -60,31 +57,16 @@
     <span class="ver" id="ver"></span>
   </header>
 
-  <!-- First-time setup on this device -->
-  <form class="panel" id="setup" hidden autocomplete="off">
-    <label for="token">GitHub token (Gists: read and write)</label>
-    <input id="token" type="password" placeholder="github_pat_..." required spellcheck="false">
-    <label for="setupPw">Password</label>
-    <input id="setupPw" type="password" required minlength="8" placeholder="Same password on every device">
-    <div class="row"><button class="primary" type="submit">Set up this device</button></div>
-    <div class="status" id="setupStatus"></div>
-    <p class="help">
-      One-time per device. Make a token at
-      <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">GitHub &rarr; Fine-grained tokens</a>:
-      Account permissions &rarr; Gists &rarr; Read and write. Nothing else needed.
-      The token is stored in this browser only, encrypted with your password.
-    </p>
-  </form>
-
-  <!-- Returning visit: password gate -->
-  <form class="panel" id="unlock" hidden autocomplete="off">
-    <label for="unlockPw">Password</label>
-    <input id="unlockPw" type="password" required>
-    <div class="row">
-      <button class="primary" type="submit">Unlock</button>
-      <span class="spacer"></span>
-      <button class="link" type="button" id="reset">Reset this device</button>
+  <!-- Password gate -->
+  <form class="panel" id="unlock">
+    <input type="text" name="username" value="codedrop" autocomplete="username" hidden>
+    <label for="pw">Password</label>
+    <input id="pw" type="password" required autocomplete="current-password">
+    <div id="confirmWrap" hidden>
+      <label for="pw2">First time here, so this sets the password. Type it again.</label>
+      <input id="pw2" type="password" autocomplete="new-password">
     </div>
+    <div class="row"><button class="primary" type="submit" id="go">Unlock</button></div>
     <div class="status" id="unlockStatus"></div>
   </form>
 
@@ -107,201 +89,135 @@
 <script>
 (() => {
   'use strict';
-  const VERSION = '1.0.0';
-  const FILE = 'codedrop.json';           // filename inside the gist
-  const LS_TOKEN = 'codedrop.token';      // token, encrypted with the password
-  const LS_GIST = 'codedrop.gist';        // gist id
-  const API = 'https://api.github.com';
+  const VERSION = '2.0.0';
+  const API = 'https://codedrop.postline.dpdns.org';
   const ITERATIONS = 600000;
+  const AUTH_SALT = 'codedrop-auth-v1';   // fixed: turns the password into the key the server checks
 
   const $ = id => document.getElementById(id);
   $('ver').textContent = 'v' + VERSION;
 
-  let token = null, password = null, gistId = null, dirty = false, busy = false;
-
-  // ---------- storage (guarded: can throw in some contexts) ----------
-  const ls = {
-    get(k) { try { return localStorage.getItem(k); } catch { return null; } },
-    set(k, v) { try { localStorage.setItem(k, v); return true; } catch { return false; } },
-    del(k) { try { localStorage.removeItem(k); } catch {} }
-  };
+  let authKey = null, password = null, dirty = false, busy = false, claiming = false;
 
   // ---------- crypto: PBKDF2 -> AES-GCM, all in the browser ----------
   const enc = new TextEncoder(), dec = new TextDecoder();
   const b64 = bytes => { let s = ''; for (const b of new Uint8Array(bytes)) s += String.fromCharCode(b); return btoa(s); };
   const unb64 = str => Uint8Array.from(atob(str), c => c.charCodeAt(0));
+  const pbkdf = pw => crypto.subtle.importKey('raw', enc.encode(pw), 'PBKDF2', false, ['deriveKey', 'deriveBits']);
 
+  // What the server sees instead of the password. It cannot decrypt anything.
+  async function deriveAuth(pw) {
+    const bits = await crypto.subtle.deriveBits(
+      { name: 'PBKDF2', salt: enc.encode(AUTH_SALT), iterations: ITERATIONS, hash: 'SHA-256' }, await pbkdf(pw), 256);
+    return [...new Uint8Array(bits)].map(b => b.toString(16).padStart(2, '0')).join('');
+  }
   async function deriveKey(pw, salt) {
-    const base = await crypto.subtle.importKey('raw', enc.encode(pw), 'PBKDF2', false, ['deriveKey']);
     return crypto.subtle.deriveKey(
       { name: 'PBKDF2', salt, iterations: ITERATIONS, hash: 'SHA-256' },
-      base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+      await pbkdf(pw), { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
   }
   async function encrypt(text, pw) {
     const salt = crypto.getRandomValues(new Uint8Array(16));
     const iv = crypto.getRandomValues(new Uint8Array(12));
-    const key = await deriveKey(pw, salt);
-    const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, enc.encode(text));
+    const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await deriveKey(pw, salt), enc.encode(text));
     return JSON.stringify({ v: 1, salt: b64(salt), iv: b64(iv), ct: b64(ct), at: new Date().toISOString() });
   }
-  async function decrypt(json, pw) {   // throws on wrong password
-    const o = JSON.parse(json);
-    const key = await deriveKey(pw, unb64(o.salt));
-    const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(o.iv) }, key, unb64(o.ct));
+  async function decrypt(o, pw) {
+    const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(o.iv) }, await deriveKey(pw, unb64(o.salt)), unb64(o.ct));
     return { text: dec.decode(pt), at: o.at };
   }
 
-  // ---------- GitHub gist API ----------
-  async function gh(path, opts = {}, tok = token) {
-    const res = await fetch(API + path, {
-      ...opts, cache: 'no-store',
-      headers: {
-        'Accept': 'application/vnd.github+json',
-        'Authorization': 'Bearer ' + tok,
-        'X-GitHub-Api-Version': '2022-11-28',
-        ...(opts.body ? { 'Content-Type': 'application/json' } : {})
-      }
+  // ---------- server ----------
+  async function api(method, body, key = authKey) {
+    const res = await fetch(API + '/drop', {
+      method, body, cache: 'no-store',
+      headers: { 'Authorization': 'Bearer ' + key, ...(body ? { 'Content-Type': 'application/json' } : {}) }
     });
-    if (!res.ok) {
-      const e = new Error('GitHub ' + res.status); e.status = res.status; throw e;
-    }
-    return res.json();
+    let data = null;
+    try { data = await res.json(); } catch {}
+    return { status: res.status, data };
   }
-  async function findGist(tok) {
-    for (let page = 1; page <= 10; page++) {
-      const list = await gh(`/gists?per_page=100&page=${page}`, {}, tok);
-      const hit = list.find(g => g.files && g.files[FILE]);
-      if (hit) return hit.id;
-      if (list.length < 100) break;
-    }
-    return null;
-  }
-  async function readGist(id, tok) {
-    const g = await gh('/gists/' + id, {}, tok);
-    const f = g.files && g.files[FILE];
-    if (!f) { const e = new Error('missing file'); e.status = 404; throw e; }
-    if (f.truncated) return (await fetch(f.raw_url, { cache: 'no-store' })).text();
-    return f.content;
-  }
-  const createGist = (content, tok) => gh('/gists', {
-    method: 'POST',
-    body: JSON.stringify({ description: 'CodeDrop (encrypted)', public: false, files: { [FILE]: { content } } })
-  }, tok);
-  const writeGist = content => gh('/gists/' + gistId, {
-    method: 'PATCH', body: JSON.stringify({ files: { [FILE]: { content } } })
-  });
-
-  function explain(e) {
-    if (e && e.status === 401) return 'GitHub rejected the token (expired or revoked?). Reset this device and add a new one.';
-    if (e && (e.status === 403 || e.status === 404)) return 'The token cannot reach gists. It needs Gists: read and write.';
-    if (e && e.name === 'TypeError') return 'Could not reach GitHub. Check your connection.';
-    return 'Something went wrong (' + (e && e.message || e) + ').';
+  function explain(status) {
+    if (status === 401) return 'Wrong password.';
+    if (status === 429) return 'Too many wrong attempts. Wait 5 minutes and try again.';
+    if (status === 413) return 'That is too much text for one drop (limit is about 100,000 characters).';
+    if (!status) return 'Could not reach the CodeDrop server. Check your connection.';
+    return 'The server returned an error (' + status + ').';
   }
 
   // ---------- screens ----------
-  function show(id) { for (const s of ['setup', 'unlock', 'app']) $(s).hidden = s !== id; }
   function say(el, msg, kind = '') { el.textContent = msg; el.className = 'status' + (kind ? ' ' + kind : ''); }
   const status = (msg, kind) => say($('status'), msg, kind);
   const when = iso => iso ? new Date(iso).toLocaleString() : 'unknown time';
+  function show(app) { $('unlock').hidden = app; $('app').hidden = !app; }
 
-  // ---------- first-time setup ----------
-  $('setup').addEventListener('submit', async ev => {
-    ev.preventDefault();
-    const tok = $('token').value.trim(), pw = $('setupPw').value;
-    const st = $('setupStatus');
-    say(st, 'Checking token...');
-    try {
-      let id = await findGist(tok), text = '', at = null;
-      if (id) {
-        try { ({ text, at } = await decrypt(await readGist(id, tok), pw)); }
-        catch (e) {
-          if (e.status) throw e;
-          return say(st, 'A drop already exists and this is not its password. Use the same password as your other device.', 'bad');
-        }
-      } else {
-        id = (await createGist(await encrypt('', pw), tok)).id;
-      }
-      if (!ls.set(LS_TOKEN, await encrypt(tok, pw))) {
-        return say(st, 'This browser is blocking local storage, so the device cannot be remembered.', 'bad');
-      }
-      ls.set(LS_GIST, id);
-      token = tok; password = pw; gistId = id;
-      $('token').value = ''; $('setupPw').value = '';
-      openApp(text, at);
-    } catch (e) { say(st, explain(e), 'bad'); }
-  });
-
-  // ---------- unlock ----------
+  // ---------- unlock (and first-time claim) ----------
   $('unlock').addEventListener('submit', async ev => {
     ev.preventDefault();
-    const pw = $('unlockPw').value, st = $('unlockStatus');
-    say(st, 'Unlocking...');
-    try { token = (await decrypt(ls.get(LS_TOKEN), pw)).text; }
-    catch { return say(st, 'Wrong password.', 'bad'); }
-    password = pw; gistId = ls.get(LS_GIST);
-    $('unlockPw').value = ''; say(st, '');
-    openApp('', null);
-    await load();
-  });
-
-  $('reset').addEventListener('click', () => {
-    if (!confirm('Forget the token on this device? Your saved drop on GitHub is not deleted.')) return;
-    ls.del(LS_TOKEN); ls.del(LS_GIST);
-    show('setup');
+    const pw = $('pw').value, st = $('unlockStatus');
+    $('go').disabled = true;
+    try {
+      if (claiming) {
+        if (pw.length < 8) return say(st, 'Use at least 8 characters.', 'bad');
+        if ($('pw2').value !== pw) return say(st, 'The two passwords do not match.', 'bad');
+      }
+      say(st, 'Unlocking...');
+      const key = await deriveAuth(pw);
+      let r = await api('GET', null, key);
+      if (r.status === 404 && r.data && r.data.state === 'unclaimed') {
+        if (!claiming) {
+          claiming = true; $('confirmWrap').hidden = false; $('go').textContent = 'Set password';
+          say(st, ''); $('pw2').focus(); return;
+        }
+        r = await api('PUT', await encrypt('', pw), key);
+        if (r.status !== 200) return say(st, explain(r.status), 'bad');
+        r = { status: 200, data: { empty: true } };
+      }
+      if (r.status !== 200) return say(st, explain(r.status), 'bad');
+      authKey = key; password = pw;
+      $('pw').value = $('pw2').value = ''; say(st, '');
+      claiming = false; $('confirmWrap').hidden = true; $('go').textContent = 'Unlock';
+      show(true);
+      await render(r.data);
+      $('text').focus();
+    } catch (e) { say(st, explain(0), 'bad'); }
+    finally { $('go').disabled = false; }
   });
 
   // ---------- main app ----------
-  function openApp(text, at) {
-    show('app');
-    $('text').value = text; dirty = false;
-    status(at ? 'Last saved ' + when(at) : 'Ready.');
-    $('text').focus();
+  async function render(data) {
+    if (!data || data.empty) { $('text').value = ''; dirty = false; return status('Nothing saved yet.'); }
+    try {
+      const { text, at } = await decrypt(data, password);
+      $('text').value = text; dirty = false;
+      status((text ? 'Loaded. ' : 'Empty. ') + 'Last saved ' + when(at));
+    } catch { status('Could not decrypt the saved drop.', 'bad'); }
   }
   function setBusy(b) {
     busy = b;
     for (const id of ['save', 'pasteSave', 'refresh', 'clear']) $(id).disabled = b;
   }
-
   async function load() {
     if (busy) return;
     setBusy(true); status('Loading...');
     try {
-      if (!gistId) gistId = await findGist(token);
-      if (!gistId) { status('Nothing saved yet.'); return; }
-      let raw;
-      try { raw = await readGist(gistId, token); }
-      catch (e) {
-        if (e.status !== 404) throw e;
-        gistId = await findGist(token);             // gist was deleted or replaced
-        if (!gistId) { ls.del(LS_GIST); status('Nothing saved yet.'); return; }
-        raw = await readGist(gistId, token);
-      }
-      ls.set(LS_GIST, gistId);
-      const { text, at } = await decrypt(raw, password);
-      $('text').value = text; dirty = false;
-      status(text ? 'Loaded. Last saved ' + when(at) : 'Empty. Last saved ' + when(at));
-    } catch (e) {
-      status(e.status || e.name === 'TypeError' ? explain(e)
-        : 'The saved drop was encrypted with a different password.', 'bad');
-    } finally { setBusy(false); }
+      const r = await api('GET');
+      if (r.status === 200) await render(r.data); else status(explain(r.status), 'bad');
+    } catch { status(explain(0), 'bad'); }
+    finally { setBusy(false); }
   }
-
   async function save() {
     if (busy) return;
     setBusy(true); status('Saving...');
     try {
-      const content = await encrypt($('text').value, password);
-      if (gistId) {
-        try { await writeGist(content); }
-        catch (e) { if (e.status !== 404) throw e; gistId = null; }
-      }
-      if (!gistId) { gistId = (await createGist(content, token)).id; ls.set(LS_GIST, gistId); }
-      dirty = false;
-      status('Saved ' + new Date().toLocaleTimeString() + '. Open this page on the other computer.', 'ok');
-    } catch (e) { status(explain(e), 'bad'); }
+      const r = await api('PUT', await encrypt($('text').value, password));
+      if (r.status === 200) {
+        dirty = false;
+        status('Saved ' + new Date().toLocaleTimeString() + '. Open this page on the other computer.', 'ok');
+      } else status(explain(r.status), 'bad');
+    } catch { status(explain(0), 'bad'); }
     finally { setBusy(false); }
   }
-
   async function copyText() {
     const t = $('text').value;
     if (!t) return status('Nothing to copy.');
@@ -324,17 +240,17 @@
   });
   $('clear').addEventListener('click', async () => { $('text').value = ''; await save(); });
   $('lock').addEventListener('click', () => {
-    token = password = null; $('text').value = '';
-    show('unlock'); $('unlockPw').focus();
+    authKey = password = null; $('text').value = '';
+    show(false); $('pw').focus();
   });
   // Pull the latest when you switch back to the tab, unless you have unsaved typing.
-  window.addEventListener('focus', () => { if (token && !dirty && !$('app').hidden) load(); });
+  window.addEventListener('focus', () => { if (authKey && !dirty) load(); });
 
   // ---------- start ----------
   if (!window.crypto || !crypto.subtle) {
-    show('setup'); say($('setupStatus'), 'This browser cannot do the encryption this page needs (needs HTTPS and a modern browser).', 'bad');
-  } else if (ls.get(LS_TOKEN)) { show('unlock'); $('unlockPw').focus(); }
-  else { show('setup'); $('token').focus(); }
+    say($('unlockStatus'), 'This browser cannot do the encryption this page needs (needs HTTPS and a modern browser).', 'bad');
+    $('go').disabled = true;
+  } else $('pw').focus();
 })();
 </script>
 </body>

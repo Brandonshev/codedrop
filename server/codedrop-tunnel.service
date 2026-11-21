@@ -1,0 +1,16 @@
+[Unit]
+Description=Cloudflare tunnel for CodeDrop
+After=network-online.target codedrop.service
+Wants=network-online.target
+
+[Service]
+User=codedrop
+ExecStart=/usr/bin/cloudflared tunnel --no-autoupdate --config /opt/codedrop/tunnel.yml run
+Restart=always
+RestartSec=5
+MemoryMax=128M
+CPUQuota=20%
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target
