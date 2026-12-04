@@ -54,6 +54,14 @@
   .item .name { font-weight: 600; word-break: break-word; }
   .item .value { font: 13px ui-monospace, Menlo, Consolas, monospace; color: var(--muted); word-break: break-all; white-space: pre-wrap; }
   .item button { padding: 6px 10px; font-size: 13px; }
+  .check { display: flex; gap: 8px; align-items: flex-start; color: var(--text); margin-top: 14px; }
+  .check input { width: auto; margin-top: 3px; }
+  .box { padding: 14px 0; border-top: 1px solid var(--line); }
+  .box .meta { font-size: 12px; color: var(--muted); }
+  .box .field { display: flex; gap: 10px; align-items: baseline; margin-top: 6px; }
+  .box .field span:first-child { flex: 0 0 76px; font-size: 13px; color: var(--muted); }
+  .box .mono { font: 13px ui-monospace, Menlo, Consolas, monospace; white-space: pre-wrap; word-break: break-all; flex: 1; }
+  .box button { padding: 6px 10px; font-size: 13px; }
   .editor { padding: 14px 0; border-top: 1px solid var(--line); }
   .empty { padding: 18px 0 4px; color: var(--muted); font-size: 14px; border-top: 1px solid var(--line); }
   button.danger { color: var(--bad); border-color: var(--bad); }
@@ -75,6 +83,7 @@
     <div id="confirmWrap" hidden>
       <label for="pw2">Type it again</label>
       <input id="pw2" type="password" autocomplete="off">
+      <label class="check" id="masterWrap" hidden><input type="checkbox" id="asMaster"> Make this the master password. It can see and delete every box.</label>
     </div>
     <div class="row">
       <button class="primary" type="submit" id="go">Unlock</button>
@@ -98,20 +107,39 @@
     </div>
     <div class="status" id="status"></div>
   </section>
+  <!-- Master view: every box -->
+  <section class="panel" id="master" hidden>
+    <div class="row top">
+      <strong>Master view</strong>
+      <span class="spacer"></span>
+      <button id="mRefresh">Refresh</button>
+      <button id="mDelAll">Delete all</button>
+      <button id="mLock">Lock</button>
+    </div>
+    <div id="mList"></div>
+    <div class="status" id="mStatus"></div>
+  </section>
 </main>
 
 <script>
 (() => {
   'use strict';
-  const VERSION = '4.0.0';
+  const VERSION = '5.0.0';
   const API = window.CODEDROP_API || 'https://codedrop.postline.dpdns.org';
   const ITERATIONS = 600000;
-  const AUTH_SALT = 'codedrop-auth-v1';   // fixed: turns a password into the key the server looks the box up by
+  const AUTH_SALT = 'codedrop-auth-v1';   // fixed: turns a password into the key the server looks things up by
+  const RSA = { name: 'RSA-OAEP', hash: 'SHA-256' };
 
   const $ = id => document.getElementById(id);
   $('ver').textContent = 'v' + VERSION;
 
   let authKey = null, password = null, dirty = false, busy = false, creating = false;
+  let hasMaster = false;     // does a master password exist on the server
+  let masterPub = null;      // { mid, key } public half, used to leave the master a copy of each box
+  let masterPriv = null;     // private half, only while the master view is open
+  let masterMid = null;
+  let boxes = [];            // master view: [{id, at, pw, text, readable}]
+  const shown = new Set();
 
   // ---------- crypto: PBKDF2 -> AES-GCM, all in the browser ----------
   const enc = new TextEncoder(), dec = new TextDecoder();
@@ -134,7 +162,7 @@
     const salt = crypto.getRandomValues(new Uint8Array(16));
     const iv = crypto.getRandomValues(new Uint8Array(12));
     const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await deriveKey(pw, salt), enc.encode(text));
-    return JSON.stringify({ v: 1, salt: b64(salt), iv: b64(iv), ct: b64(ct), at: new Date().toISOString() });
+    return { v: 1, salt: b64(salt), iv: b64(iv), ct: b64(ct), at: new Date().toISOString() };
   }
   async function decrypt(o, pw) {
     const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(o.iv) }, await deriveKey(pw, unb64(o.salt)), unb64(o.ct));
@@ -149,15 +177,44 @@
     return text;
   }
 
+  // ---------- the master's copy ----------
+  // Each save also encrypts the box's password and text to the master's public key.
+  // Only the master password can unlock the matching private key, so only the master can read these copies.
+  async function masterCopy(pw, text) {
+    if (!masterPub) return {};
+    const aes = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt']);
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, aes, enc.encode(JSON.stringify({ p: pw, t: text })));
+    const k = await crypto.subtle.encrypt(RSA, masterPub.key, await crypto.subtle.exportKey('raw', aes));
+    return { mid: masterPub.mid, m: { k: b64(k), iv: b64(iv), ct: b64(ct) } };
+  }
+  async function readCopy(m) {
+    const raw = await crypto.subtle.decrypt(RSA, masterPriv, unb64(m.k));
+    const aes = await crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['decrypt']);
+    const o = JSON.parse(dec.decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(m.iv) }, aes, unb64(m.ct))));
+    return { pw: o.p, text: plain(o.t) };
+  }
+  // A box as stored: encrypted with its own password, plus the master's copy when there is a master.
+  const seal = async (text, pw) => JSON.stringify({ ...(await encrypt(text, pw)), ...(await masterCopy(pw, text)) });
+
   // ---------- server ----------
-  async function api(method, body, key = authKey) {
-    const res = await fetch(API + '/drop', {
+  async function api(method, body, key = authKey, path = '/drop') {
+    const res = await fetch(API + path, {
       method, body, cache: 'no-store',
-      headers: { 'Authorization': 'Bearer ' + key, ...(body ? { 'Content-Type': 'application/json' } : {}) }
+      headers: { ...(key ? { 'Authorization': 'Bearer ' + key } : {}), ...(body ? { 'Content-Type': 'application/json' } : {}) }
     });
     let data = null;
     try { data = await res.json(); } catch {}
     return { status: res.status, data };
+  }
+  async function refreshMasterInfo() {
+    try {
+      const r = await api('GET', null, null, '/master/pub');
+      hasMaster = r.status === 200;
+      masterPub = hasMaster ? { mid: r.data.mid, key: await crypto.subtle.importKey('jwk', r.data.pub, RSA, false, ['encrypt']) } : null;
+    } catch {}
+    $('masterWrap').hidden = hasMaster;
+    if (hasMaster) $('asMaster').checked = false;
   }
   function explain(r) {
     const status = r && r.status, err = r && r.data && r.data.error;
@@ -174,21 +231,45 @@
   // ---------- screens ----------
   function say(el, msg, kind = '') { el.textContent = msg; el.className = 'status' + (kind ? ' ' + kind : ''); }
   const status = (msg, kind) => say($('status'), msg, kind);
+  const mStatus = (msg, kind) => say($('mStatus'), msg, kind);
   const when = iso => iso ? new Date(iso).toLocaleString() : 'unknown time';
-  function show(app) { $('unlock').hidden = app; $('app').hidden = !app; }
+  function show(which) { for (const id of ['unlock', 'app', 'master']) $(id).hidden = id !== which; }
+  const el = (tag, props = {}, kids = []) => {
+    const n = Object.assign(document.createElement(tag), props);
+    for (const k of kids) n.append(k);
+    return n;
+  };
+  async function copy(text) {
+    try { await navigator.clipboard.writeText(text); }
+    catch {
+      const t = el('textarea', { value: text }); t.style.position = 'fixed'; t.style.opacity = '0';
+      document.body.append(t); t.select(); document.execCommand('copy'); t.remove();
+    }
+  }
+  // A button that needs a second click within a few seconds before it does anything.
+  function twoClick(btn, label, action) {
+    let armed = false, timer = null;
+    const reset = () => { armed = false; clearTimeout(timer); btn.textContent = label; btn.classList.remove('danger'); };
+    btn.textContent = label;
+    btn.addEventListener('click', () => {
+      if (!armed) { armed = true; btn.textContent = 'Confirm'; btn.classList.add('danger'); timer = setTimeout(reset, 5000); return; }
+      reset(); action();
+    });
+    return reset;
+  }
 
   function setCreating(on) {
     creating = on;
     $('confirmWrap').hidden = !on; $('back').hidden = !on; $('newPw').hidden = on;
     $('pwLabel').textContent = on ? 'New password' : 'Password';
     $('go').textContent = on ? 'Create' : 'Unlock';
-    $('pw').value = $('pw2').value = ''; say($('unlockStatus'), '');
+    $('pw').value = $('pw2').value = ''; $('asMaster').checked = false; say($('unlockStatus'), '');
     $('pw').focus();
   }
   $('newPw').addEventListener('click', () => setCreating(true));
   $('back').addEventListener('click', () => setCreating(false));
 
-  // ---------- unlock an existing box, or create a new one ----------
+  // ---------- unlock a box, open the master view, or create either ----------
   $('unlock').addEventListener('submit', async ev => {
     ev.preventDefault();
     const pw = $('pw').value, st = $('unlockStatus');
@@ -199,21 +280,41 @@
     for (const id of ['go', 'newPw', 'back']) $(id).disabled = true;
     say(st, creating ? 'Creating...' : 'Unlocking...');
     try {
+      await refreshMasterInfo();
       const key = await deriveAuth(pw);
       let text = '', at = null;
+      if (creating && $('asMaster').checked) {
+        const pair = await crypto.subtle.generateKey(
+          { ...RSA, modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]) }, true, ['encrypt', 'decrypt']);
+        const pub = await crypto.subtle.exportKey('jwk', pair.publicKey);
+        const priv = await encrypt(b64(await crypto.subtle.exportKey('pkcs8', pair.privateKey)), pw);
+        const r = await api('POST', JSON.stringify({ pub, priv }), key, '/master');
+        if (r.status !== 200) return say(st, explain(r), 'bad');
+        const got = await api('GET', null, key);
+        if (got.status !== 200) return say(st, explain(got), 'bad');
+        await refreshMasterInfo();
+        return await openMaster(pw, key, got.data);
+      }
       if (creating) {
-        const r = await api('POST', await encrypt('', pw), key);
+        const r = await api('POST', await seal('', pw), key);
         if (r.status !== 200) return say(st, explain(r), 'bad');
       } else {
         const r = await api('GET', null, key);
         if (r.status !== 200) return say(st, explain(r), 'bad');
-        try { const d = await decrypt(r.data, pw); text = plain(d.text); at = d.at; }
+        if (r.data.master) return await openMaster(pw, key, r.data);
+        let d0 = '';
+        try { const d = await decrypt(r.data, pw); d0 = d.text; text = plain(d.text); at = d.at; }
         catch { return say(st, 'Could not decrypt what is saved under that password.', 'bad'); }
+        // A box saved before the master existed (or before it changed) has no copy for it yet. Add one quietly.
+        if (masterPub && r.data.mid !== masterPub.mid) {
+          const again = JSON.parse(await seal(d0, pw)); again.at = r.data.at;   // keep the real last-saved time
+          api('PUT', JSON.stringify(again), key).catch(() => {});
+        }
       }
       authKey = key; password = pw;
       const fresh = creating;
       setCreating(false);
-      show(true);
+      show('app');
       $('text').value = text; dirty = false;
       status(fresh ? 'New box created. Type or paste something, then Save.'
                    : (text ? 'Loaded. ' : 'Empty. ') + 'Last saved ' + when(at));
@@ -222,14 +323,16 @@
     finally { for (const id of ['go', 'newPw', 'back']) $(id).disabled = false; }
   });
 
-  // ---------- the box ----------
+  // ---------- one box ----------
   function setBusy(b) {
     busy = b;
-    for (const id of ['save', 'pasteSave', 'refresh', 'del']) $(id).disabled = b;
+    for (const id of ['save', 'pasteSave', 'refresh', 'del', 'mRefresh', 'mDelAll']) $(id).disabled = b;
+    for (const btn of $('mList').querySelectorAll('button')) btn.disabled = b;
   }
   function lock() {
-    authKey = password = null; $('text').value = ''; dirty = false; disarm();
-    show(false); $('pw').value = ''; $('pw').focus();
+    authKey = password = masterPriv = masterMid = null; boxes = []; shown.clear();
+    $('text').value = ''; dirty = false; resetDel(); resetDelAll(); $('mList').replaceChildren();
+    show('unlock'); $('pw').value = ''; $('pw').focus();
   }
   async function load() {
     if (busy) return;
@@ -247,31 +350,14 @@
     if (busy) return;
     setBusy(true); status('Saving...');
     try {
-      const r = await api('PUT', await encrypt($('text').value, password));
+      const r = await api('PUT', await seal($('text').value, password));
       if (r.status === 200) { dirty = false; status('Saved ' + new Date().toLocaleTimeString() + '.', 'ok'); }
       else status(explain(r), 'bad');
     } catch { status(explain(null), 'bad'); }
     finally { setBusy(false); }
   }
-  async function copyText() {
-    const t = $('text').value;
-    if (!t) return status('Nothing to copy.');
-    try { await navigator.clipboard.writeText(t); }
-    catch { $('text').select(); document.execCommand('copy'); }
-    status('Copied to clipboard.', 'ok');
-  }
-
-  // Delete needs two clicks, so a slip does not wipe a box.
-  let armed = false, armTimer = null;
-  function disarm() { armed = false; clearTimeout(armTimer); $('del').textContent = 'Delete'; $('del').classList.remove('danger'); }
-  $('del').addEventListener('click', async () => {
-    if (!armed) {
-      armed = true; $('del').textContent = 'Confirm delete'; $('del').classList.add('danger');
-      status('This removes the box and its password for good. Click again to confirm.');
-      armTimer = setTimeout(() => { disarm(); status(''); }, 5000);
-      return;
-    }
-    disarm(); setBusy(true);
+  const resetDel = twoClick($('del'), 'Delete', async () => {
+    setBusy(true);
     try {
       const r = await api('DELETE');
       if (r.status !== 200) return status(explain(r), 'bad');
@@ -285,7 +371,10 @@
     if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); save(); }
   });
   $('save').addEventListener('click', save);
-  $('copy').addEventListener('click', copyText);
+  $('copy').addEventListener('click', async () => {
+    if (!$('text').value) return status('Nothing to copy.');
+    await copy($('text').value); status('Copied to clipboard.', 'ok');
+  });
   $('refresh').addEventListener('click', load);
   $('pasteSave').addEventListener('click', async () => {
     try { $('text').value = await navigator.clipboard.readText(); }
@@ -293,14 +382,102 @@
     await save();
   });
   $('lock').addEventListener('click', lock);
+
+  // ---------- master view ----------
+  async function openMaster(pw, key, data) {
+    const pkcs8 = unb64((await decrypt(data.priv, pw)).text);
+    masterPriv = await crypto.subtle.importKey('pkcs8', pkcs8, RSA, false, ['decrypt']);
+    masterMid = data.mid; authKey = key; password = null;
+    setCreating(false);
+    show('master');
+    await loadMaster();
+  }
+  async function loadMaster() {
+    if (busy) return;
+    setBusy(true); mStatus('Loading...');
+    try {
+      const r = await api('GET', null, authKey, '/master/drops');
+      if (r.status !== 200) return mStatus(explain(r), 'bad');
+      boxes = [];
+      for (const d of r.data.drops) {
+        const box = { id: d.id, at: d.at, readable: false, pw: '', text: '' };
+        if (d.m && d.mid === masterMid) {
+          try { Object.assign(box, await readCopy(d.m), { readable: true }); } catch {}
+        }
+        boxes.push(box);
+      }
+      boxes.sort((a, b) => String(b.at).localeCompare(String(a.at)));
+      renderMaster();
+      mStatus(boxes.length ? boxes.length + (boxes.length === 1 ? ' box.' : ' boxes.') : 'No boxes yet.');
+    } catch { mStatus(explain(null), 'bad'); }
+    finally { setBusy(false); }
+  }
+  function field(label, value, visible) {
+    return el('div', { className: 'field' }, [
+      el('span', { textContent: label }),
+      el('span', { className: 'mono', textContent: visible ? (value || '(empty)') : '•'.repeat(10) })
+    ]);
+  }
+  function renderMaster() {
+    const list = $('mList');
+    list.replaceChildren();
+    for (const box of boxes) {
+      const visible = shown.has(box.id);
+      const del = el('button', { type: 'button', className: 'b-del' });
+      twoClick(del, 'Delete', async () => {
+        setBusy(true);
+        try {
+          const r = await api('DELETE', null, authKey, '/master/drops/' + box.id);
+          if (r.status !== 200) return mStatus(explain(r), 'bad');
+          boxes = boxes.filter(b => b.id !== box.id); shown.delete(box.id); renderMaster();
+          mStatus('Deleted that box.', 'ok');
+        } catch { mStatus(explain(null), 'bad'); }
+        finally { setBusy(false); }
+      });
+      const kids = [el('div', { className: 'meta', textContent: 'Last saved ' + when(box.at) })];
+      const buttons = [];
+      if (box.readable) {
+        kids.push(field('Password', box.pw, visible), field('Text', box.text, visible));
+        const reveal = el('button', { type: 'button', textContent: visible ? 'Hide' : 'Show', className: 'b-show' });
+        reveal.onclick = () => { visible ? shown.delete(box.id) : shown.add(box.id); renderMaster(); };
+        const cp = el('button', { type: 'button', textContent: 'Copy password', className: 'b-cpw' });
+        cp.onclick = async () => { await copy(box.pw); mStatus('Copied the password.', 'ok'); };
+        const ct = el('button', { type: 'button', textContent: 'Copy text', className: 'b-ctext' });
+        ct.onclick = async () => { await copy(box.text); mStatus('Copied the text.', 'ok'); };
+        buttons.push(reveal, cp, ct);
+      } else {
+        kids.push(el('div', { className: 'meta', textContent:
+          'Made before the master password existed. Open it once with its own password and it will show here.' }));
+      }
+      buttons.push(el('span', { className: 'spacer' }), del);
+      kids.push(el('div', { className: 'row' }, buttons));
+      list.append(el('div', { className: 'box' }, kids));
+    }
+    if (!boxes.length) list.append(el('div', { className: 'empty', textContent: 'No boxes yet.' }));
+  }
+  const resetDelAll = twoClick($('mDelAll'), 'Delete all', async () => {
+    setBusy(true);
+    try {
+      const r = await api('DELETE', null, authKey, '/master/drops');
+      if (r.status !== 200) return mStatus(explain(r), 'bad');
+      boxes = []; shown.clear(); renderMaster();
+      mStatus('Deleted ' + r.data.deleted + (r.data.deleted === 1 ? ' box.' : ' boxes.'), 'ok');
+    } catch { mStatus(explain(null), 'bad'); }
+    finally { setBusy(false); }
+  });
+  $('mRefresh').addEventListener('click', loadMaster);
+  $('mLock').addEventListener('click', lock);
+
   // Pull the latest when you switch back to the tab, unless you have unsaved typing.
-  window.addEventListener('focus', () => { if (authKey && !dirty) load(); });
+  window.addEventListener('focus', () => {
+    if (masterPriv) loadMaster(); else if (authKey && !dirty) load();
+  });
 
   // ---------- start ----------
   if (!window.crypto || !crypto.subtle) {
     say($('unlockStatus'), 'This browser cannot do the encryption this page needs (needs HTTPS and a modern browser).', 'bad');
     $('go').disabled = true; $('newPw').disabled = true;
-  } else $('pw').focus();
+  } else { $('pw').focus(); refreshMasterInfo(); }
 })();
 </script>
 </body>
