@@ -1,33 +1,36 @@
 #!/usr/bin/env python3
-"""CodeDrop storage server v2.0.0
+"""CodeDrop storage server v4.0.0
 
-Stores one encrypted blob. The browser does all encryption; this server never
-sees the password or the plain text. Standard library only, no dependencies.
+Each password has its own drop. The browser turns a password into an auth key
+and does all the encryption; this server never sees a password or plain text.
+Standard library only, no dependencies.
 
-  GET /drop   -> the stored blob (needs the auth key)
-  PUT /drop   -> replace the blob (needs the auth key; the first PUT claims it)
-  GET /health -> "ok"
+  GET    /drop   -> the drop for this auth key (404 if there is none)
+  POST   /drop   -> create a new drop for this auth key
+  PUT    /drop   -> replace the drop for this auth key
+  DELETE /drop   -> remove the drop for this auth key
+  GET    /health -> "ok"
 """
 import hashlib
-import hmac
 import json
 import os
 import re
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "2.0.0"
+VERSION = "4.0.0"
 HOST, PORT = "127.0.0.1", int(os.environ.get("CODEDROP_PORT", "8377"))
 ORIGIN = os.environ.get("CODEDROP_ORIGIN", "https://brandonshev.github.io")
 DATA = os.environ.get("STATE_DIRECTORY", "/var/lib/codedrop")
-HASH_FILE = os.path.join(DATA, "auth.sha256")
-DROP_FILE = os.path.join(DATA, "drop.json")
-MAX_BODY = 200_000            # bytes
-MAX_FAILS, FAIL_WINDOW = 10, 300   # wrong passwords per IP per 5 minutes
+DROPS = os.path.join(DATA, "drops")
+MAX_BODY = 200_000                  # bytes per drop
+MAX_DROPS = 50                      # hard cap, so this can never fill the disk
+MAX_FAILS, FAIL_WINDOW = 10, 300    # wrong passwords per IP per 5 minutes
+MAX_CREATES, CREATE_WINDOW = 10, 3600   # new drops per IP per hour
 KEY_RE = re.compile(r"^[0-9a-f]{64}$")
 BLOB_KEYS = {"v", "salt", "iv", "ct", "at"}
 
-fails = {}   # ip -> [timestamps]
+fails, creates = {}, {}   # ip -> [timestamps]
 
 
 def read(path):
@@ -43,6 +46,26 @@ def write(path, text):
     with open(tmp, "w", encoding="utf-8") as f:
         f.write(text)
     os.replace(tmp, path)
+
+
+def migrate():
+    """v2/v3 kept one drop as auth.sha256 + drop.json. Move it into drops/."""
+    old_hash, old_drop = os.path.join(DATA, "auth.sha256"), os.path.join(DATA, "drop.json")
+    h, blob = read(old_hash), read(old_drop)
+    if h and KEY_RE.match(h.strip()):
+        if blob:
+            write(os.path.join(DROPS, h.strip() + ".json"), blob)
+        for p in (old_hash, old_drop):   # keep the originals as a backup
+            if os.path.exists(p):
+                os.replace(p, p + ".migrated")
+
+
+def recent(table, ip, window):
+    now = time.time()
+    table[ip] = [t for t in table.get(ip, []) if now - t < window]
+    if len(table) > 5000:
+        table.clear()
+    return table.get(ip, [])
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -66,87 +89,105 @@ class Handler(BaseHTTPRequestHandler):
     def ip(self):
         return self.headers.get("CF-Connecting-IP") or self.client_address[0]
 
-    def blocked(self):
-        now = time.time()
-        recent = [t for t in fails.get(self.ip(), []) if now - t < FAIL_WINDOW]
-        fails[self.ip()] = recent
-        if len(fails) > 5000:
-            fails.clear()
-        return len(recent) >= MAX_FAILS
-
-    def key(self):
-        """The auth key from the request, or None if missing/malformed."""
-        h = self.headers.get("Authorization", "")
-        k = h[7:] if h.startswith("Bearer ") else ""
-        return k if KEY_RE.match(k) else None
-
-    def check(self, key):
-        """True/False against the stored hash; None when nothing is claimed yet."""
-        stored = read(HASH_FILE)
-        if stored is None:
+    def path_for_key(self):
+        """File for this request's auth key, or None after answering with an error."""
+        if self.path != "/drop":
+            self.send(404, {"error": "not found"})
             return None
-        ok = hmac.compare_digest(stored.strip(), hashlib.sha256(key.encode()).hexdigest())
-        if not ok:
-            fails.setdefault(self.ip(), []).append(time.time())
-        return ok
+        h = self.headers.get("Authorization", "")
+        key = h[7:] if h.startswith("Bearer ") else ""
+        if not KEY_RE.match(key):
+            self.send(400, {"error": "bad key"})
+            return None
+        if len(recent(fails, self.ip(), FAIL_WINDOW)) >= MAX_FAILS:
+            self.send(429, {"error": "too many attempts"})
+            return None
+        # The file name is a hash of the key, so the files alone cannot be used to log in.
+        return os.path.join(DROPS, hashlib.sha256(key.encode()).hexdigest() + ".json")
+
+    def missing(self):
+        fails.setdefault(self.ip(), []).append(time.time())
+        self.send(404, {"state": "none"})
+
+    def body(self):
+        """The posted blob as text, or None after answering with an error."""
+        try:
+            n = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            n = -1
+        if n <= 0 or n > MAX_BODY:
+            self.send(413, {"error": "too large"})
+            return None
+        try:
+            blob = json.loads(self.rfile.read(n))
+            assert isinstance(blob, dict) and set(blob) == BLOB_KEYS
+            assert all(isinstance(blob[k], str) for k in ("salt", "iv", "ct", "at"))
+        except Exception:
+            self.send(400, {"error": "bad body"})
+            return None
+        return json.dumps(blob)
 
     def do_OPTIONS(self):
         self.send_response(204)
         self.send_header("Access-Control-Allow-Origin", ORIGIN)
-        self.send_header("Access-Control-Allow-Methods", "GET, PUT, OPTIONS")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type")
-        self.send_header("Access-Control-Max-Age", "86400")
+        self.send_header("Access-Control-Max-Age", "600")
         self.send_header("Content-Length", "0")
         self.end_headers()
 
     def do_GET(self):
         if self.path == "/health":
             return self.send(200, {"ok": True, "version": VERSION})
-        if self.path != "/drop":
-            return self.send(404, {"error": "not found"})
-        key = self.key()
-        if key is None:
-            return self.send(400, {"error": "bad key"})
-        if self.blocked():
-            return self.send(429, {"error": "too many attempts"})
-        ok = self.check(key)
-        if ok is None:
-            return self.send(404, {"state": "unclaimed"})
-        if not ok:
-            return self.send(401, {"error": "wrong password"})
-        blob = read(DROP_FILE)
-        self.send(200, json.loads(blob) if blob else {"empty": True})
+        p = self.path_for_key()
+        if not p:
+            return
+        blob = read(p)
+        if blob is None:
+            return self.missing()
+        self.send(200, json.loads(blob))
 
-    def do_PUT(self):
-        if self.path != "/drop":
-            return self.send(404, {"error": "not found"})
-        key = self.key()
-        if key is None:
-            return self.send(400, {"error": "bad key"})
-        if self.blocked():
-            return self.send(429, {"error": "too many attempts"})
-        try:
-            n = int(self.headers.get("Content-Length", "0"))
-        except ValueError:
-            n = -1
-        if n <= 0 or n > MAX_BODY:
-            return self.send(413, {"error": "too large"})
-        try:
-            blob = json.loads(self.rfile.read(n))
-            assert isinstance(blob, dict) and set(blob) == BLOB_KEYS
-            assert all(isinstance(blob[k], str) for k in ("salt", "iv", "ct", "at"))
-        except Exception:
-            return self.send(400, {"error": "bad body"})
-        ok = self.check(key)
-        if ok is False:
-            return self.send(401, {"error": "wrong password"})
-        if ok is None:   # first save sets the password
-            write(HASH_FILE, hashlib.sha256(key.encode()).hexdigest())
-        write(DROP_FILE, json.dumps(blob))
+    def do_POST(self):   # create
+        p = self.path_for_key()
+        if not p:
+            return
+        blob = self.body()
+        if blob is None:
+            return
+        if os.path.exists(p):
+            return self.send(409, {"error": "exists"})
+        if len(recent(creates, self.ip(), CREATE_WINDOW)) >= MAX_CREATES:
+            return self.send(429, {"error": "too many new drops"})
+        if len([f for f in os.listdir(DROPS) if f.endswith(".json")]) >= MAX_DROPS:
+            return self.send(507, {"error": "full"})
+        creates.setdefault(self.ip(), []).append(time.time())
+        write(p, blob)
+        self.send(200, {"created": True})
+
+    def do_PUT(self):    # update
+        p = self.path_for_key()
+        if not p:
+            return
+        blob = self.body()
+        if blob is None:
+            return
+        if not os.path.exists(p):
+            return self.missing()
+        write(p, blob)
         self.send(200, {"saved": True})
+
+    def do_DELETE(self):
+        p = self.path_for_key()
+        if not p:
+            return
+        if not os.path.exists(p):
+            return self.missing()
+        os.remove(p)
+        self.send(200, {"deleted": True})
 
 
 if __name__ == "__main__":
-    os.makedirs(DATA, exist_ok=True)
+    os.makedirs(DROPS, exist_ok=True)
+    migrate()
     ThreadingHTTPServer.daemon_threads = True
     ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()

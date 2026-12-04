@@ -1,17 +1,17 @@
 # CodeDrop
 
-Keep a short list of passwords and codes, and copy them on any computer. Open the page, type the password, done.
+Each password opens its own text box. Type a password to open its box on any computer, or click New password to make another.
 
 - `index.html` is the whole site, hosted on GitHub Pages.
 - Text is encrypted in the browser (PBKDF2 + AES-GCM) with your password before it leaves the device.
-- `server/` is a tiny storage server (Python standard library, no dependencies) that keeps the one encrypted blob. It never sees the password or the plain text.
+- `server/` is a tiny storage server (Python standard library, no dependencies) that keeps one encrypted blob per password (capped at 50). It never sees the password or the plain text.
 - The server sits behind a Cloudflare tunnel. Tunnel credentials are not in this repo.
 
 ## Server
 
 Files live in `/opt/codedrop`, data in `/var/lib/codedrop`, services are `codedrop` and `codedrop-tunnel`.
 
-- Forgot the password: `sudo rm /var/lib/codedrop/*` then open the page and set a new one.
+- Forgot a password: its box cannot be opened. Remove everything with `sudo rm /var/lib/codedrop/drops/*`.
 - Remove it entirely: `sudo systemctl disable --now codedrop codedrop-tunnel`.
 
-Version: v3.0.0
+Version: v4.0.0

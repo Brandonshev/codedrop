@@ -67,28 +67,35 @@
     <span class="ver" id="ver"></span>
   </header>
 
-  <!-- Password gate -->
+  <!-- Password gate: each password opens its own box -->
   <form class="panel" id="unlock">
     <input type="text" name="username" value="codedrop" autocomplete="username" hidden>
-    <label for="pw">Password</label>
-    <input id="pw" type="password" required autocomplete="current-password">
+    <label for="pw" id="pwLabel">Password</label>
+    <input id="pw" type="password" required autocomplete="off">
     <div id="confirmWrap" hidden>
-      <label for="pw2">First time here, so this sets the password. Type it again.</label>
-      <input id="pw2" type="password" autocomplete="new-password">
+      <label for="pw2">Type it again</label>
+      <input id="pw2" type="password" autocomplete="off">
     </div>
-    <div class="row"><button class="primary" type="submit" id="go">Unlock</button></div>
+    <div class="row">
+      <button class="primary" type="submit" id="go">Unlock</button>
+      <button type="button" id="newPw">New password</button>
+      <button type="button" id="back" hidden>Back</button>
+    </div>
     <div class="status" id="unlockStatus"></div>
   </form>
 
-  <!-- The list of saved passwords -->
+  <!-- The text box that belongs to the password you typed -->
   <section class="panel" id="app" hidden>
-    <div class="row top">
-      <button class="primary" id="add">New password</button>
-      <span class="spacer"></span>
+    <textarea id="text" spellcheck="false" placeholder="Type or paste here, then Save. This box belongs to the password you just used."></textarea>
+    <div class="row">
+      <button class="primary" id="save" title="Ctrl/Cmd + Enter">Save</button>
+      <button id="pasteSave">Paste &amp; save</button>
+      <button id="copy">Copy</button>
       <button id="refresh">Refresh</button>
+      <span class="spacer"></span>
+      <button id="del">Delete</button>
       <button id="lock">Lock</button>
     </div>
-    <div id="list"></div>
     <div class="status" id="status"></div>
   </section>
 </main>
@@ -96,18 +103,15 @@
 <script>
 (() => {
   'use strict';
-  const VERSION = '3.0.0';
+  const VERSION = '4.0.0';
   const API = window.CODEDROP_API || 'https://codedrop.postline.dpdns.org';
   const ITERATIONS = 600000;
-  const AUTH_SALT = 'codedrop-auth-v1';   // fixed: turns the password into the key the server checks
+  const AUTH_SALT = 'codedrop-auth-v1';   // fixed: turns a password into the key the server looks the box up by
 
   const $ = id => document.getElementById(id);
   $('ver').textContent = 'v' + VERSION;
 
-  let authKey = null, password = null, busy = false, claiming = false;
-  let items = [];            // [{id, name, value}]
-  let editing = null;        // null, 'new', or an item id
-  const shown = new Set();   // ids whose value is visible
+  let authKey = null, password = null, dirty = false, busy = false, creating = false;
 
   // ---------- crypto: PBKDF2 -> AES-GCM, all in the browser ----------
   const enc = new TextEncoder(), dec = new TextDecoder();
@@ -136,21 +140,14 @@
     const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(o.iv) }, await deriveKey(pw, unb64(o.salt)), unb64(o.ct));
     return { text: dec.decode(pt), at: o.at };
   }
-
-  // ---------- the list, as stored inside the encrypted blob ----------
-  const pack = list => JSON.stringify({ v: 2, items: list });
-  function unpack(text) {
+  // v3 briefly stored a list of named entries in one box. Show those as plain lines so nothing is lost.
+  function plain(text) {
     try {
       const o = JSON.parse(text);
-      if (o && o.v === 2 && Array.isArray(o.items)) {
-        return o.items.filter(i => i && typeof i.id === 'string' && typeof i.value === 'string')
-          .map(i => ({ id: i.id, name: String(i.name || 'Untitled'), value: i.value }));
-      }
+      if (o && o.v === 2 && Array.isArray(o.items)) return o.items.map(i => i.name + ': ' + i.value).join('\n');
     } catch {}
-    // A drop saved by v2 was one plain piece of text. Keep it as the first entry.
-    return text ? [{ id: 'legacy', name: 'Saved before the update', value: text }] : [];
+    return text;
   }
-  const newId = () => [...crypto.getRandomValues(new Uint8Array(8))].map(b => b.toString(16).padStart(2, '0')).join('');
 
   // ---------- server ----------
   async function api(method, body, key = authKey) {
@@ -162,25 +159,16 @@
     try { data = await res.json(); } catch {}
     return { status: res.status, data };
   }
-  function explain(status) {
-    if (status === 401) return 'Wrong password.';
-    if (status === 429) return 'Too many wrong attempts. Wait 5 minutes and try again.';
-    if (status === 413) return 'That is too much to store (limit is about 100,000 characters in total).';
-    if (status === 'decrypt') return 'Could not decrypt what is saved.';
+  function explain(r) {
+    const status = r && r.status, err = r && r.data && r.data.error;
+    if (status === 404) return 'Nothing is saved under that password. Check it, or click New password to make one.';
+    if (status === 409) return 'That password is already in use. Go back and unlock with it instead.';
+    if (status === 429) return err === 'too many new drops' ? 'Too many new passwords in the last hour. Try again later.'
+                                                           : 'Too many wrong attempts. Wait 5 minutes and try again.';
+    if (status === 507) return 'CodeDrop is full (50 passwords). Delete one you no longer need first.';
+    if (status === 413) return 'That is too much text for one box (limit is about 100,000 characters).';
     if (!status) return 'Could not reach the CodeDrop server. Check your connection.';
     return 'The server returned an error (' + status + ').';
-  }
-  class Fail extends Error { constructor(status) { super('fail'); this.status = status; } }
-
-  // Latest list from the server. Throws Fail.
-  async function fetchItems(first) {
-    const r = first || await api('GET');
-    if (r.status !== 200) throw new Fail(r.status);
-    if (!r.data || r.data.empty) return { list: [], at: null };
-    try {
-      const { text, at } = await decrypt(r.data, password);
-      return { list: unpack(text), at };
-    } catch { throw new Fail('decrypt'); }
   }
 
   // ---------- screens ----------
@@ -188,170 +176,130 @@
   const status = (msg, kind) => say($('status'), msg, kind);
   const when = iso => iso ? new Date(iso).toLocaleString() : 'unknown time';
   function show(app) { $('unlock').hidden = app; $('app').hidden = !app; }
-  const el = (tag, props = {}, kids = []) => {
-    const n = Object.assign(document.createElement(tag), props);
-    for (const k of kids) n.append(k);
-    return n;
-  };
 
-  // ---------- unlock (and first-time claim) ----------
+  function setCreating(on) {
+    creating = on;
+    $('confirmWrap').hidden = !on; $('back').hidden = !on; $('newPw').hidden = on;
+    $('pwLabel').textContent = on ? 'New password' : 'Password';
+    $('go').textContent = on ? 'Create' : 'Unlock';
+    $('pw').value = $('pw2').value = ''; say($('unlockStatus'), '');
+    $('pw').focus();
+  }
+  $('newPw').addEventListener('click', () => setCreating(true));
+  $('back').addEventListener('click', () => setCreating(false));
+
+  // ---------- unlock an existing box, or create a new one ----------
   $('unlock').addEventListener('submit', async ev => {
     ev.preventDefault();
     const pw = $('pw').value, st = $('unlockStatus');
-    $('go').disabled = true;
+    if (creating) {
+      if (pw.length < 8) return say(st, 'Use at least 8 characters.', 'bad');
+      if ($('pw2').value !== pw) return say(st, 'The two passwords do not match.', 'bad');
+    }
+    for (const id of ['go', 'newPw', 'back']) $(id).disabled = true;
+    say(st, creating ? 'Creating...' : 'Unlocking...');
     try {
-      if (claiming) {
-        if (pw.length < 8) return say(st, 'Use at least 8 characters.', 'bad');
-        if ($('pw2').value !== pw) return say(st, 'The two passwords do not match.', 'bad');
-      }
-      say(st, 'Unlocking...');
       const key = await deriveAuth(pw);
-      let r = await api('GET', null, key);
-      if (r.status === 404 && r.data && r.data.state === 'unclaimed') {
-        if (!claiming) {
-          claiming = true; $('confirmWrap').hidden = false; $('go').textContent = 'Set password';
-          say(st, ''); $('pw2').focus(); return;
-        }
-        r = await api('PUT', await encrypt(pack([]), pw), key);
-        if (r.status !== 200) return say(st, explain(r.status), 'bad');
-        r = { status: 200, data: { empty: true } };
+      let text = '', at = null;
+      if (creating) {
+        const r = await api('POST', await encrypt('', pw), key);
+        if (r.status !== 200) return say(st, explain(r), 'bad');
+      } else {
+        const r = await api('GET', null, key);
+        if (r.status !== 200) return say(st, explain(r), 'bad');
+        try { const d = await decrypt(r.data, pw); text = plain(d.text); at = d.at; }
+        catch { return say(st, 'Could not decrypt what is saved under that password.', 'bad'); }
       }
-      if (r.status !== 200) return say(st, explain(r.status), 'bad');
       authKey = key; password = pw;
-      $('pw').value = $('pw2').value = ''; say(st, '');
-      claiming = false; $('confirmWrap').hidden = true; $('go').textContent = 'Unlock';
+      const fresh = creating;
+      setCreating(false);
       show(true);
-      try { const f = await fetchItems(r); items = f.list; loadedMsg(f.at); }
-      catch (e) { items = []; status(explain(e.status), 'bad'); }
-      render();
-    } catch (e) { say(st, explain(0), 'bad'); }
-    finally { $('go').disabled = false; }
+      $('text').value = text; dirty = false;
+      status(fresh ? 'New box created. Type or paste something, then Save.'
+                   : (text ? 'Loaded. ' : 'Empty. ') + 'Last saved ' + when(at));
+      $('text').focus();
+    } catch (e) { say(st, explain(null), 'bad'); }
+    finally { for (const id of ['go', 'newPw', 'back']) $(id).disabled = false; }
   });
 
-  // ---------- the list ----------
-  function loadedMsg(at) {
-    status(items.length ? items.length + (items.length === 1 ? ' password' : ' passwords') + '. Last saved ' + when(at)
-                        : 'Nothing saved yet. Click New password.');
-  }
+  // ---------- the box ----------
   function setBusy(b) {
     busy = b;
-    for (const btn of $('app').querySelectorAll('button')) if (btn.id !== 'lock') btn.disabled = b;
+    for (const id of ['save', 'pasteSave', 'refresh', 'del']) $(id).disabled = b;
   }
-
+  function lock() {
+    authKey = password = null; $('text').value = ''; dirty = false; disarm();
+    show(false); $('pw').value = ''; $('pw').focus();
+  }
   async function load() {
     if (busy) return;
     setBusy(true); status('Loading...');
-    try { const f = await fetchItems(); items = f.list; render(); loadedMsg(f.at); }
-    catch (e) { status(explain(e instanceof Fail ? e.status : 0), 'bad'); }
+    try {
+      const r = await api('GET');
+      if (r.status !== 200) return status(explain(r), 'bad');
+      const d = await decrypt(r.data, password);
+      $('text').value = plain(d.text); dirty = false;
+      status(($('text').value ? 'Loaded. ' : 'Empty. ') + 'Last saved ' + when(d.at));
+    } catch { status(explain(null), 'bad'); }
     finally { setBusy(false); }
   }
-
-  // Apply one change to the newest copy on the server, so two computers do not overwrite each other.
-  async function mutate(change, done) {
-    if (busy) return false;
+  async function save() {
+    if (busy) return;
     setBusy(true); status('Saving...');
     try {
-      const fresh = await fetchItems();
-      const next = change(fresh.list);
-      const r = await api('PUT', await encrypt(pack(next), password));
-      if (r.status !== 200) throw new Fail(r.status);
-      items = next; editing = null; render();
-      status(done, 'ok');
-      return true;
-    } catch (e) { status(explain(e instanceof Fail ? e.status : 0), 'bad'); return false; }
+      const r = await api('PUT', await encrypt($('text').value, password));
+      if (r.status === 200) { dirty = false; status('Saved ' + new Date().toLocaleTimeString() + '.', 'ok'); }
+      else status(explain(r), 'bad');
+    } catch { status(explain(null), 'bad'); }
     finally { setBusy(false); }
   }
+  async function copyText() {
+    const t = $('text').value;
+    if (!t) return status('Nothing to copy.');
+    try { await navigator.clipboard.writeText(t); }
+    catch { $('text').select(); document.execCommand('copy'); }
+    status('Copied to clipboard.', 'ok');
+  }
 
-  async function copyText(text) {
-    try { await navigator.clipboard.writeText(text); }
-    catch {
-      const t = el('textarea', { value: text }); t.style.position = 'fixed'; t.style.opacity = '0';
-      document.body.append(t); t.select(); document.execCommand('copy'); t.remove();
+  // Delete needs two clicks, so a slip does not wipe a box.
+  let armed = false, armTimer = null;
+  function disarm() { armed = false; clearTimeout(armTimer); $('del').textContent = 'Delete'; $('del').classList.remove('danger'); }
+  $('del').addEventListener('click', async () => {
+    if (!armed) {
+      armed = true; $('del').textContent = 'Confirm delete'; $('del').classList.add('danger');
+      status('This removes the box and its password for good. Click again to confirm.');
+      armTimer = setTimeout(() => { disarm(); status(''); }, 5000);
+      return;
     }
-  }
-
-  function editor(item) {
-    const name = el('input', { type: 'text', value: item ? item.name : '', placeholder: 'e.g. School wifi', autocomplete: 'off' });
-    const value = el('input', { type: 'password', value: item ? item.value : '', placeholder: 'The password or code', autocomplete: 'off', spellcheck: false });
-    name.className = 'f-name'; value.className = 'f-value';
-    const reveal = el('button', { type: 'button', textContent: 'Show' });
-    reveal.onclick = () => { const hide = value.type === 'text'; value.type = hide ? 'password' : 'text'; reveal.textContent = hide ? 'Show' : 'Hide'; };
-    const paste = el('button', { type: 'button', textContent: 'Paste' });
-    paste.onclick = async () => {
-      try { value.value = await navigator.clipboard.readText(); }
-      catch { status('The browser blocked clipboard access. Paste with Ctrl/Cmd + V instead.', 'bad'); }
-    };
-    const cancel = el('button', { type: 'button', textContent: 'Cancel' });
-    cancel.onclick = () => { editing = null; render(); };
-    const save = el('button', { type: 'submit', textContent: 'Save', className: 'primary f-save' });
-    const form = el('form', { className: 'editor', autocomplete: 'off' }, [
-      el('label', { textContent: 'Name' }), name,
-      el('label', { textContent: 'Password' }), value,
-      el('div', { className: 'row' }, [save, paste, reveal, el('span', { className: 'spacer' }), cancel])
-    ]);
-    form.onsubmit = ev => {
-      ev.preventDefault();
-      if (!value.value) return status('Type or paste the password first.', 'bad');
-      const entry = { id: item ? item.id : newId(), name: name.value.trim() || 'Untitled', value: value.value };
-      mutate(list => item
-        ? (list.some(i => i.id === entry.id) ? list.map(i => i.id === entry.id ? entry : i) : [...list, entry])
-        : [...list, entry],
-        'Saved "' + entry.name + '".');
-    };
-    setTimeout(() => name.focus(), 0);
-    return form;
-  }
-
-  function row(item) {
-    const visible = shown.has(item.id);
-    const copy = el('button', { type: 'button', textContent: 'Copy', className: 'primary b-copy' });
-    copy.onclick = async () => { await copyText(item.value); status('Copied "' + item.name + '".', 'ok'); };
-    const reveal = el('button', { type: 'button', textContent: visible ? 'Hide' : 'Show', className: 'b-show' });
-    reveal.onclick = () => { visible ? shown.delete(item.id) : shown.add(item.id); render(); };
-    const edit = el('button', { type: 'button', textContent: 'Edit', className: 'b-edit' });
-    edit.onclick = () => { editing = item.id; render(); };
-    const del = el('button', { type: 'button', textContent: 'Delete', className: 'b-del' });
-    let armed = false;
-    del.onclick = () => {
-      if (!armed) {   // two clicks to delete, so a slip does not lose a password
-        armed = true; del.textContent = 'Confirm delete'; del.classList.add('danger');
-        setTimeout(() => { armed = false; del.textContent = 'Delete'; del.classList.remove('danger'); }, 4000);
-        return;
-      }
-      shown.delete(item.id);
-      mutate(list => list.filter(i => i.id !== item.id), 'Deleted "' + item.name + '".');
-    };
-    return el('div', { className: 'item' }, [
-      el('div', { className: 'info' }, [
-        el('div', { className: 'name', textContent: item.name }),
-        el('div', { className: 'value', textContent: visible ? item.value : '•'.repeat(10) })
-      ]),
-      copy, reveal, edit, del
-    ]);
-  }
-
-  function render() {
-    const list = $('list');
-    list.replaceChildren();
-    if (editing === 'new') list.append(editor(null));
-    for (const item of items) list.append(editing === item.id ? editor(item) : row(item));
-    if (!items.length && editing !== 'new') list.append(el('div', { className: 'empty', textContent: 'No passwords saved yet.' }));
-    $('add').disabled = busy || editing !== null;
-  }
-
-  $('add').addEventListener('click', () => { editing = 'new'; render(); });
-  $('refresh').addEventListener('click', () => { editing = null; load(); });
-  $('lock').addEventListener('click', () => {
-    authKey = password = null; items = []; editing = null; shown.clear(); render();
-    show(false); $('pw').focus();
+    disarm(); setBusy(true);
+    try {
+      const r = await api('DELETE');
+      if (r.status !== 200) return status(explain(r), 'bad');
+      lock(); say($('unlockStatus'), 'Deleted. That password no longer opens anything.', 'ok');
+    } catch { status(explain(null), 'bad'); }
+    finally { setBusy(false); }
   });
-  // Pull the latest when you switch back to the tab, unless you are part-way through typing one.
-  window.addEventListener('focus', () => { if (authKey && editing === null) load(); });
+
+  $('text').addEventListener('input', () => { dirty = true; status('Unsaved changes.'); });
+  $('text').addEventListener('keydown', e => {
+    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); save(); }
+  });
+  $('save').addEventListener('click', save);
+  $('copy').addEventListener('click', copyText);
+  $('refresh').addEventListener('click', load);
+  $('pasteSave').addEventListener('click', async () => {
+    try { $('text').value = await navigator.clipboard.readText(); }
+    catch { return status('The browser blocked clipboard access. Paste with Ctrl/Cmd + V, then Save.', 'bad'); }
+    await save();
+  });
+  $('lock').addEventListener('click', lock);
+  // Pull the latest when you switch back to the tab, unless you have unsaved typing.
+  window.addEventListener('focus', () => { if (authKey && !dirty) load(); });
 
   // ---------- start ----------
   if (!window.crypto || !crypto.subtle) {
     say($('unlockStatus'), 'This browser cannot do the encryption this page needs (needs HTTPS and a modern browser).', 'bad');
-    $('go').disabled = true;
+    $('go').disabled = true; $('newPw').disabled = true;
   } else $('pw').focus();
 })();
 </script>
