@@ -15,4 +15,4 @@ Files live in `/opt/codedrop`, data in `/var/lib/codedrop`, services are `codedr
 - Forgot the master password: `sudo rm /var/lib/codedrop/master.json`, then set a new one from the page. Boxes reappear in the master view after each is opened once.
 - Remove it entirely: `sudo systemctl disable --now codedrop codedrop-tunnel`.
 
-Version: v5.0.0
+Version: v5.1.0

@@ -102,9 +102,20 @@
       <button id="copy">Copy</button>
       <button id="refresh">Refresh</button>
       <span class="spacer"></span>
+      <button id="chgOpen">Change password</button>
       <button id="del">Delete</button>
       <button id="lock">Lock</button>
     </div>
+    <form class="editor" id="chg" hidden autocomplete="off">
+      <label for="chg1">New password for this box</label>
+      <input id="chg1" type="password" autocomplete="off">
+      <label for="chg2">Type it again</label>
+      <input id="chg2" type="password" autocomplete="off">
+      <div class="row">
+        <button class="primary" type="submit" id="chgGo">Change password</button>
+        <button type="button" id="chgCancel">Cancel</button>
+      </div>
+    </form>
     <div class="status" id="status"></div>
   </section>
   <!-- Master view: every box -->
@@ -124,7 +135,7 @@
 <script>
 (() => {
   'use strict';
-  const VERSION = '5.0.0';
+  const VERSION = '5.1.0';
   const API = window.CODEDROP_API || 'https://codedrop.postline.dpdns.org';
   const ITERATIONS = 600000;
   const AUTH_SALT = 'codedrop-auth-v1';   // fixed: turns a password into the key the server looks things up by
@@ -139,7 +150,8 @@
   let masterPriv = null;     // private half, only while the master view is open
   let masterMid = null;
   let boxes = [];            // master view: [{id, at, pw, text, readable}]
-  const shown = new Set();
+  const shown = new Set();   // master view: 'p:<id>' / 't:<id>' for a revealed password / text
+  let changing = null;       // master view: id of the box whose password is being changed
 
   // ---------- crypto: PBKDF2 -> AES-GCM, all in the browser ----------
   const enc = new TextEncoder(), dec = new TextDecoder();
@@ -326,11 +338,11 @@
   // ---------- one box ----------
   function setBusy(b) {
     busy = b;
-    for (const id of ['save', 'pasteSave', 'refresh', 'del', 'mRefresh', 'mDelAll']) $(id).disabled = b;
+    for (const id of ['save', 'pasteSave', 'refresh', 'del', 'chgOpen', 'chgGo', 'mRefresh', 'mDelAll']) $(id).disabled = b;
     for (const btn of $('mList').querySelectorAll('button')) btn.disabled = b;
   }
   function lock() {
-    authKey = password = masterPriv = masterMid = null; boxes = []; shown.clear();
+    authKey = password = masterPriv = masterMid = null; boxes = []; shown.clear(); changing = null; closeChg();
     $('text').value = ''; dirty = false; resetDel(); resetDelAll(); $('mList').replaceChildren();
     show('unlock'); $('pw').value = ''; $('pw').focus();
   }
@@ -383,6 +395,42 @@
   });
   $('lock').addEventListener('click', lock);
 
+  // ---------- change a box's password ----------
+  // A box is filed under its password, so changing it means: make the box again under the new
+  // password, then remove the old one. The new one is made first so nothing is lost if a step fails.
+  function checkNew(pw, again) {
+    if (pw.length < 8) return 'Use at least 8 characters.';
+    if (pw !== again) return 'The two passwords do not match.';
+    return '';
+  }
+  async function moveBox(text, newPw, removeOld) {
+    const newKey = await deriveAuth(newPw);
+    const made = await api('POST', await seal(text, newPw), newKey);
+    if (made.status !== 200) return { ok: false, r: made };
+    const gone = await removeOld();
+    return { ok: true, newKey, cleaned: gone.status === 200 };
+  }
+  function closeChg() { $('chg').hidden = true; $('chg1').value = $('chg2').value = ''; }
+  $('chgOpen').addEventListener('click', () => { $('chg').hidden = false; $('chg1').focus(); });
+  $('chgCancel').addEventListener('click', closeChg);
+  $('chg').addEventListener('submit', async ev => {
+    ev.preventDefault();
+    if (busy) return;
+    const newPw = $('chg1').value, bad = checkNew(newPw, $('chg2').value);
+    if (bad) return status(bad, 'bad');
+    if (newPw === password) return status('That is already this box\'s password.', 'bad');
+    setBusy(true); status('Changing password...');
+    try {
+      const oldKey = authKey;
+      const res = await moveBox($('text').value, newPw, () => api('DELETE', null, oldKey));
+      if (!res.ok) return status(explain(res.r), 'bad');
+      authKey = res.newKey; password = newPw; dirty = false; closeChg();
+      status(res.cleaned ? 'Password changed. The old password no longer opens anything.'
+                         : 'Password changed, but the old one could not be removed. Delete it from the master view.', 'ok');
+    } catch { status(explain(null), 'bad'); }
+    finally { setBusy(false); }
+  });
+
   // ---------- master view ----------
   async function openMaster(pw, key, data) {
     const pkcs8 = unb64((await decrypt(data.priv, pw)).text);
@@ -418,18 +466,49 @@
       el('span', { className: 'mono', textContent: visible ? (value || '(empty)') : '•'.repeat(10) })
     ]);
   }
+  function toggle(key, label) {
+    const on = shown.has(key);
+    const btn = el('button', { type: 'button', textContent: (on ? 'Hide ' : 'Show ') + label });
+    btn.onclick = () => { on ? shown.delete(key) : shown.add(key); renderMaster(); };
+    return btn;
+  }
+  function changeForm(box) {
+    const p1 = el('input', { type: 'password', autocomplete: 'off', className: 'c-1', placeholder: 'New password for this box' });
+    const p2 = el('input', { type: 'password', autocomplete: 'off', className: 'c-2', placeholder: 'Type it again' });
+    const go = el('button', { type: 'submit', textContent: 'Change password', className: 'primary' });
+    const cancel = el('button', { type: 'button', textContent: 'Cancel' });
+    cancel.onclick = () => { changing = null; renderMaster(); };
+    const form = el('form', { className: 'editor c-form', autocomplete: 'off' }, [p1, el('div', { className: 'row' }, [p2]), el('div', { className: 'row' }, [go, cancel])]);
+    form.onsubmit = async ev => {
+      ev.preventDefault();
+      if (busy) return;
+      const bad = checkNew(p1.value, p2.value);
+      if (bad) return mStatus(bad, 'bad');
+      if (p1.value === box.pw) return mStatus('That is already this box\'s password.', 'bad');
+      setBusy(true); mStatus('Changing password...');
+      let done = false;
+      try {
+        const res = await moveBox(box.text, p1.value, () => api('DELETE', null, authKey, '/master/drops/' + box.id));
+        if (!res.ok) return mStatus(explain(res.r), 'bad');
+        changing = null; done = true;
+      } catch { mStatus(explain(null), 'bad'); }
+      finally { setBusy(false); }
+      if (done) { await loadMaster(); mStatus('Password changed. The old password no longer opens that box.', 'ok'); }
+    };
+    setTimeout(() => p1.focus(), 0);
+    return form;
+  }
   function renderMaster() {
     const list = $('mList');
     list.replaceChildren();
     for (const box of boxes) {
-      const visible = shown.has(box.id);
       const del = el('button', { type: 'button', className: 'b-del' });
       twoClick(del, 'Delete', async () => {
         setBusy(true);
         try {
           const r = await api('DELETE', null, authKey, '/master/drops/' + box.id);
           if (r.status !== 200) return mStatus(explain(r), 'bad');
-          boxes = boxes.filter(b => b.id !== box.id); shown.delete(box.id); renderMaster();
+          boxes = boxes.filter(b => b.id !== box.id); renderMaster();
           mStatus('Deleted that box.', 'ok');
         } catch { mStatus(explain(null), 'bad'); }
         finally { setBusy(false); }
@@ -437,20 +516,24 @@
       const kids = [el('div', { className: 'meta', textContent: 'Last saved ' + when(box.at) })];
       const buttons = [];
       if (box.readable) {
-        kids.push(field('Password', box.pw, visible), field('Text', box.text, visible));
-        const reveal = el('button', { type: 'button', textContent: visible ? 'Hide' : 'Show', className: 'b-show' });
-        reveal.onclick = () => { visible ? shown.delete(box.id) : shown.add(box.id); renderMaster(); };
+        kids.push(field('Password', box.pw, shown.has('p:' + box.id)), field('Text', box.text, shown.has('t:' + box.id)));
+        const showPw = toggle('p:' + box.id, 'password'); showPw.classList.add('b-showpw');
+        const showText = toggle('t:' + box.id, 'text'); showText.classList.add('b-showtext');
         const cp = el('button', { type: 'button', textContent: 'Copy password', className: 'b-cpw' });
         cp.onclick = async () => { await copy(box.pw); mStatus('Copied the password.', 'ok'); };
         const ct = el('button', { type: 'button', textContent: 'Copy text', className: 'b-ctext' });
         ct.onclick = async () => { await copy(box.text); mStatus('Copied the text.', 'ok'); };
-        buttons.push(reveal, cp, ct);
+        const chg = el('button', { type: 'button', textContent: 'Change password', className: 'b-chg' });
+        chg.onclick = () => { changing = box.id; renderMaster(); };
+        buttons.push(showPw, cp, showText, ct, chg);
       } else {
-        kids.push(el('div', { className: 'meta', textContent:
-          'Made before the master password existed. Open it once with its own password and it will show here.' }));
+        kids.push(el('div', { className: 'meta locked', textContent:
+          'Locked. This box was last saved before the master password was set, so its password and text are not ' +
+          'visible here yet. Open it once with its own password and they will appear.' }));
       }
       buttons.push(el('span', { className: 'spacer' }), del);
       kids.push(el('div', { className: 'row' }, buttons));
+      if (changing === box.id && box.readable) kids.push(changeForm(box));
       list.append(el('div', { className: 'box' }, kids));
     }
     if (!boxes.length) list.append(el('div', { className: 'empty', textContent: 'No boxes yet.' }));
@@ -470,7 +553,7 @@
 
   // Pull the latest when you switch back to the tab, unless you have unsaved typing.
   window.addEventListener('focus', () => {
-    if (masterPriv) loadMaster(); else if (authKey && !dirty) load();
+    if (masterPriv) { if (changing === null) loadMaster(); } else if (authKey && !dirty && $('chg').hidden) load();
   });
 
   // ---------- start ----------
