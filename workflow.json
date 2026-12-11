@@ -1,0 +1,14 @@
+{
+  "id": "codedrop",
+  "name": "codedrop",
+  "kind": "app",
+  "runsOn": "github-pages",
+  "repo": "Brandonshev/codedrop",
+  "emits": [],
+  "listens": [],
+  "settings": {
+    "type": "object",
+    "properties": {}
+  },
+  "risk": {}
+}
