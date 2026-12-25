@@ -1,0 +1,63 @@
+{
+  "note": "Golden fixtures written by the crypto code as shipped in v5.1.0 (commit f2734bf). Do not regenerate: these prove that boxes saved by older versions still open. All passwords and keys here are test-only.",
+  "password": "correct horse battery staple",
+  "text": "Wi-Fi: hunter2!\nsecond line — with unicode éñ 🔑",
+  "authKey": "0593f9758087b401e9185f52de5224865fe07f18c386b84932854f04658af9ae",
+  "box": {
+    "v": 1,
+    "salt": "bCfKeAF91ChRh7uUCwli5Q==",
+    "iv": "JYqb47I6yec7+Cox",
+    "ct": "kexcx3M6JlHLiRMT0FzjYb5Ico4/QHzV87LfDp+QSowAbOaoh1jtLAeK/ilnGgA4fAlF0Ajnf0e5mz/EMuFBYiGjbRCbkw==",
+    "at": "2026-12-25T09:43:16.551Z"
+  },
+  "emptyBox": {
+    "v": 1,
+    "salt": "/ZCvWExjcMyu5mnLz83hAg==",
+    "iv": "Gi8eJ+6hC/jhXYOU",
+    "ct": "ELOJBWniDdvHMmlffr3d6w==",
+    "at": "2026-12-25T09:43:16.650Z"
+  },
+  "v3ListBox": {
+    "v": 1,
+    "salt": "a0YLryUfExibJFR+8hKUhg==",
+    "iv": "1croKbuL2sEM+78f",
+    "ct": "c4env0kYSRxFUEx1z5fGN3ewhjSH9OR2daZewYv/KVIgDIhwvCDtIb8bEEj4+DPBrqJ39oFbh/O1S0fnPbusNXbPnGkuY8ncMIlW/q3btDuujr84EXMl2uOsgfLEwwnfJOyAkks5GGLJUZtwcUzbxN4teN8dBBi6OkMY+dTH/mCGRKZr8hFMdYt9Z/4Tp43d1Ek34j2nZi4=",
+    "at": "2026-12-25T09:43:16.752Z"
+  },
+  "v3ListAsPlain": "Saved before the update: 483-921\nSchool wifi: hunter2!",
+  "master": {
+    "password": "fixture-master-password",
+    "authKey": "1911d0f0cd8549f78b4d2c7163f9ca775c5023dd63ad580beb4261d4d122c6ec",
+    "mid": "c3802b5638a4c6b9",
+    "pub": {
+      "key_ops": [
+        "encrypt"
+      ],
+      "ext": true,
+      "alg": "RSA-OAEP-256",
+      "kty": "RSA",
+      "n": "xsMcBpuX7ellQbaSe27T70Jspq_lJ5Yx9JyXVnLHvOK1o24vPAE_iGfTEyDoNAYOiAIOcIw8S09cWhE8dx-nZ9yLOyH6LvWoE8CiBOIz4-bcfQOpKueWE5pcrUkckfM4xP0MbOIjDT2n04tnSqKvrslzlpLv7rirBr4qM-5nF6SOktp7GR-n4J8Im9l2cmVe6TvVLc0Q9W0BVagGOppoZl4f5WoFQgTYKpP5vhnjoYny2n5IoPv88LKiqLP43u3Jz2x0Yeb_93PmK1WbdvSUr6OHHscNz7iV62umpGBPEI75nDXnnBFWIHEwBB_z_1Ih_qDgjsZvJYEyhi621dERLw",
+      "e": "AQAB"
+    },
+    "priv": {
+      "v": 1,
+      "salt": "IDFDA/HN21ZEX/eHEos7xg==",
+      "iv": "d0TowWk4Ob1xlQQZ",
+      "ct": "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",
+      "at": "2026-12-25T09:43:16.918Z"
+    }
+  },
+  "boxWithMasterCopy": {
+    "v": 1,
+    "salt": "FzDpD2/IYdhNfYdIy60BNw==",
+    "iv": "3kOxTUsIpjolXNTT",
+    "ct": "P1Ucu48smxu645AWJqmmWd7Q3SejkKzCePfHO+Wqdwt4riY11yAgkvn8NOdWV0RRQSP3PW2weOc83ZBexJxwpm8BLwdQ/A==",
+    "at": "2026-12-25T09:43:17.105Z",
+    "mid": "c3802b5638a4c6b9",
+    "m": {
+      "k": "odusfGzHgoYm5mK9dVsKafOKt3ABS0CIknCYZQAv880ZMbZ/gN26L2+PptkaoxcgvOq78GVtg2GzQB5mOY8+EEP/xwd57vyFbZUE4T24/bXy1Vjxa9WllZ4CVcLOKsbwRs03R9QymbgTkziohLxwrDpSZgwZTcLrSaT9Oa0XiGM/HYOM4gfNh/hq3UyPe4ToIRRrRihLMwlhoyMoYQSV7tovMVyu1jomdbd5D8gtp/XYtJOAJ+YPTGWICSo4n2jJ8gzOWa/RaGJoZXuef839HaiJo3124sl6IaA2gX2VqYceuG1SWMOf1Ty6exbEN8sJfdPMm/0HLb9Qa0pCfJF2Dg==",
+      "iv": "vfxr72aj3QEcgUlw",
+      "ct": "sHEtlKtylmHyaSij47XT4xLk3SYc2chccdFvRVN3UVbEKKlsndEyg/BhDN6Gi7lActnL+OvKAYIqETaxWnUIlMnoVyPbFYsmx3CpT1kjH47wtiQs4+Zacu2ASu131YivpF0Eb4VRsScox61uKAMj57h/"
+    }
+  }
+}

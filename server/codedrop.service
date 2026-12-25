@@ -7,6 +7,13 @@ Wants=network-online.target
 User=codedrop
 StateDirectory=codedrop
 ExecStart=/usr/bin/python3 /opt/codedrop/server.py
+
+# The address your page is served from: scheme and host only, no path and no trailing slash.
+# Browsers will only let that page talk to this server. Change it to yours.
+Environment=CODEDROP_ORIGIN=https://brandonshev.github.io
+# The port to listen on (always on 127.0.0.1; put HTTPS in front of it).
+#Environment=CODEDROP_PORT=8377
+
 Restart=always
 RestartSec=5
 # Hard caps so this can never crowd out anything else on the box

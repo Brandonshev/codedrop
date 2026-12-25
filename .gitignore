@@ -1,6 +1,14 @@
 .DS_Store
 .env
 *.local
+node_modules/
+__pycache__/
+*.pyc
+
+# Never commit a real deployment's secrets or data
 tunnel.json
 tunnel.yml
 *.pem
+data/
+drops/
+master.json

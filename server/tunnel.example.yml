@@ -1,0 +1,11 @@
+# Example Cloudflare Tunnel settings for CodeDrop. Copy to /opt/codedrop/tunnel.yml and fill in.
+# Create the tunnel and its credentials file with:
+#   cloudflared tunnel create codedrop
+#   cloudflared tunnel route dns codedrop drop.example.com
+# Keep tunnel.yml and the credentials file out of git (they are in .gitignore).
+tunnel: YOUR-TUNNEL-ID
+credentials-file: /opt/codedrop/tunnel.json
+ingress:
+  - hostname: drop.example.com
+    service: http://127.0.0.1:8377
+  - service: http_status:404

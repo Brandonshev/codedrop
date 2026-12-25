@@ -1,0 +1,55 @@
+name: Something is broken
+description: The page or the storage server is not doing what it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time. **Never paste a real password or the contents of a box here.** Issues are public.
+        If this could put other people's boxes at risk, stop and use the private report link instead (see SECURITY.md).
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what you saw instead. Include the exact message the page showed.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to make it happen again
+      placeholder: |
+        1. Open the page
+        2. Click New password
+        3. ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: CodeDrop version
+      description: Shown in the top-right corner of the page, for example v5.2.0.
+    validations:
+      required: true
+  - type: input
+    id: browser
+    attributes:
+      label: Browser and device
+      placeholder: Chrome 131 on Windows 11, Safari on iPhone, ...
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: Which copy of CodeDrop?
+      options:
+        - A copy I host myself
+        - A copy someone else hosts
+        - Running locally while developing
+    validations:
+      required: true
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else
+      description: Browser console errors, server logs with anything private removed, screenshots.

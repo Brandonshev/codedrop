@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
+<meta name="description" content="Keep a piece of text behind a password and copy it on another device. Encrypted in your browser.">
 <title>CodeDrop</title>
 <style>
   :root {
@@ -48,12 +49,6 @@
   .status.bad { color: var(--bad); }
   .status.ok { color: var(--ok); }
   .row.top { margin-top: 0; }
-  #list { margin-top: 16px; }
-  .item { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px 0; border-top: 1px solid var(--line); }
-  .item .info { flex: 1; min-width: 180px; }
-  .item .name { font-weight: 600; word-break: break-word; }
-  .item .value { font: 13px ui-monospace, Menlo, Consolas, monospace; color: var(--muted); word-break: break-all; white-space: pre-wrap; }
-  .item button { padding: 6px 10px; font-size: 13px; }
   .check { display: flex; gap: 8px; align-items: flex-start; color: var(--text); margin-top: 14px; }
   .check input { width: auto; margin-top: 3px; }
   .box { padding: 14px 0; border-top: 1px solid var(--line); }
@@ -65,6 +60,20 @@
   .editor { padding: 14px 0; border-top: 1px solid var(--line); }
   .empty { padding: 18px 0 4px; color: var(--muted); font-size: 14px; border-top: 1px solid var(--line); }
   button.danger { color: var(--bad); border-color: var(--bad); }
+  .intro { margin-bottom: 16px; }
+  .intro p { margin: 0 0 10px; }
+  .intro .lead { font-size: 16px; }
+  .intro ol, .intro ul { margin: 8px 0 0; padding-left: 22px; }
+  .intro li { margin: 4px 0; }
+  .intro details { margin-top: 10px; }
+  .intro summary { cursor: pointer; color: var(--accent); font-weight: 600; }
+  .hint { font-size: 13px; color: var(--muted); margin: 8px 0 0; }
+  .notice { font-size: 13px; margin: 12px 0 0; padding: 10px 12px; border: 1px solid var(--line); border-left: 3px solid var(--bad); border-radius: 7px; }
+  .tip { font-size: 13px; color: var(--muted); margin: 14px 0 0; padding-top: 12px; border-top: 1px solid var(--line); }
+  .tip code { font: 12px ui-monospace, Menlo, Consolas, monospace; word-break: break-all; color: var(--text); }
+  .tip button, .linklike { border: 0; background: none; padding: 0; color: var(--accent); text-decoration: underline; font-size: 13px; cursor: pointer; }
+  footer { margin-top: 18px; font-size: 12px; color: var(--muted); text-align: center; }
+  footer a, .intro a { color: var(--accent); }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -75,22 +84,46 @@
     <span class="ver" id="ver"></span>
   </header>
 
+  <noscript><div class="panel">CodeDrop needs JavaScript switched on, because your text is locked and unlocked in your own browser.</div></noscript>
+
+  <!-- What this is, for someone who has never seen it -->
+  <section class="panel intro" id="intro">
+    <p class="lead">Keep a piece of text behind a password, then copy it on any other device.</p>
+    <details id="howto" open>
+      <summary>How to use it</summary>
+      <ol>
+        <li><strong>First time?</strong> Click <strong>New password</strong> and choose a password of 8 or more characters. That makes your box.</li>
+        <li>Type or paste your text into the box and click <strong>Save</strong>.</li>
+        <li>On your other phone or computer, open this same page, type the same password and click <strong>Unlock</strong>. Then click <strong>Copy</strong>.</li>
+      </ol>
+      <ul>
+        <li>There is no account and no email. The password is the only key, and each different password opens a different box.</li>
+        <li>There is no "forgot password" button. If you lose the password, it cannot be reset, so keep it somewhere safe.</li>
+        <li>Choose a password nobody would guess. Anyone who types the same password opens the same box.</li>
+        <li>Your text is locked (encrypted) on your own device before it is sent anywhere.</li>
+      </ul>
+    </details>
+  </section>
+
   <!-- Password gate: each password opens its own box -->
   <form class="panel" id="unlock">
     <input type="text" name="username" value="codedrop" autocomplete="username" hidden>
     <label for="pw" id="pwLabel">Password</label>
     <input id="pw" type="password" required autocomplete="off">
+    <p class="hint" id="pwHint">Already have a box? Type its password and click Unlock. New here? Click New password.</p>
     <div id="confirmWrap" hidden>
       <label for="pw2">Type it again</label>
       <input id="pw2" type="password" autocomplete="off">
-      <label class="check" id="masterWrap" hidden><input type="checkbox" id="asMaster"> Make this the master password. It can see and delete every box.</label>
+      <label class="check" id="masterWrap" hidden><input type="checkbox" id="asMaster"> <span>Make this the master password. It can see and delete every box. Only for the person who runs this CodeDrop. Leave it unticked to make a normal box.</span></label>
     </div>
+    <label class="check"><input type="checkbox" id="showPw"> <span>Show what I type</span></label>
+    <p class="notice" id="masterNote" hidden>This CodeDrop has a master password. Whoever runs it can read and delete every box saved here, including yours. Only use it if you trust them.</p>
     <div class="row">
       <button class="primary" type="submit" id="go">Unlock</button>
       <button type="button" id="newPw">New password</button>
       <button type="button" id="back" hidden>Back</button>
     </div>
-    <div class="status" id="unlockStatus"></div>
+    <div class="status" id="unlockStatus" role="status" aria-live="polite"></div>
   </form>
 
   <!-- The text box that belongs to the password you typed -->
@@ -116,7 +149,8 @@
         <button type="button" id="chgCancel">Cancel</button>
       </div>
     </form>
-    <div class="status" id="status"></div>
+    <div class="status" id="status" role="status" aria-live="polite"></div>
+    <p class="tip">To get this text on another device, open <code id="pageUrl"></code> there and type the same password. <button type="button" id="copyLink">Copy the link</button></p>
   </section>
   <!-- Master view: every box -->
   <section class="panel" id="master" hidden>
@@ -128,21 +162,26 @@
       <button id="mLock">Lock</button>
     </div>
     <div id="mList"></div>
-    <div class="status" id="mStatus"></div>
+    <div class="status" id="mStatus" role="status" aria-live="polite"></div>
   </section>
+  <footer>
+    CodeDrop <span id="ver2"></span> &middot; free and open source &middot;
+    <a id="repoLink" href="https://github.com/Brandonshev/codedrop#readme" target="_blank" rel="noopener">How it works and its limits</a>
+  </footer>
 </main>
 
+<script src="config.js?v=5.2.0"></script>
+<script src="js/crypto.js?v=5.2.0"></script>
 <script>
 (() => {
   'use strict';
-  const VERSION = '5.1.0';
-  const API = window.CODEDROP_API || 'https://codedrop.postline.dpdns.org';
-  const ITERATIONS = 600000;
-  const AUTH_SALT = 'codedrop-auth-v1';   // fixed: turns a password into the key the server looks things up by
-  const RSA = { name: 'RSA-OAEP', hash: 'SHA-256' };
+  const VERSION = '5.2.0';
+  const API = String(window.CODEDROP_API || '').replace(/\/+$/, '');   // set in config.js
+  const C = window.CodeDropCrypto;                                      // js/crypto.js
 
   const $ = id => document.getElementById(id);
-  $('ver').textContent = 'v' + VERSION;
+  $('ver').textContent = $('ver2').textContent = 'v' + VERSION;
+  if (window.CODEDROP_REPO) $('repoLink').href = String(window.CODEDROP_REPO) + '#readme';
 
   let authKey = null, password = null, dirty = false, busy = false, creating = false;
   let hasMaster = false;     // does a master password exist on the server
@@ -153,61 +192,11 @@
   const shown = new Set();   // master view: 'p:<id>' / 't:<id>' for a revealed password / text
   let changing = null;       // master view: id of the box whose password is being changed
 
-  // ---------- crypto: PBKDF2 -> AES-GCM, all in the browser ----------
-  const enc = new TextEncoder(), dec = new TextDecoder();
-  const b64 = bytes => { let s = ''; for (const b of new Uint8Array(bytes)) s += String.fromCharCode(b); return btoa(s); };
-  const unb64 = str => Uint8Array.from(atob(str), c => c.charCodeAt(0));
-  const pbkdf = pw => crypto.subtle.importKey('raw', enc.encode(pw), 'PBKDF2', false, ['deriveKey', 'deriveBits']);
-
-  // What the server sees instead of the password. It cannot decrypt anything.
-  async function deriveAuth(pw) {
-    const bits = await crypto.subtle.deriveBits(
-      { name: 'PBKDF2', salt: enc.encode(AUTH_SALT), iterations: ITERATIONS, hash: 'SHA-256' }, await pbkdf(pw), 256);
-    return [...new Uint8Array(bits)].map(b => b.toString(16).padStart(2, '0')).join('');
-  }
-  async function deriveKey(pw, salt) {
-    return crypto.subtle.deriveKey(
-      { name: 'PBKDF2', salt, iterations: ITERATIONS, hash: 'SHA-256' },
-      await pbkdf(pw), { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
-  }
-  async function encrypt(text, pw) {
-    const salt = crypto.getRandomValues(new Uint8Array(16));
-    const iv = crypto.getRandomValues(new Uint8Array(12));
-    const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await deriveKey(pw, salt), enc.encode(text));
-    return { v: 1, salt: b64(salt), iv: b64(iv), ct: b64(ct), at: new Date().toISOString() };
-  }
-  async function decrypt(o, pw) {
-    const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(o.iv) }, await deriveKey(pw, unb64(o.salt)), unb64(o.ct));
-    return { text: dec.decode(pt), at: o.at };
-  }
-  // v3 briefly stored a list of named entries in one box. Show those as plain lines so nothing is lost.
-  function plain(text) {
-    try {
-      const o = JSON.parse(text);
-      if (o && o.v === 2 && Array.isArray(o.items)) return o.items.map(i => i.name + ': ' + i.value).join('\n');
-    } catch {}
-    return text;
-  }
-
-  // ---------- the master's copy ----------
-  // Each save also encrypts the box's password and text to the master's public key.
-  // Only the master password can unlock the matching private key, so only the master can read these copies.
-  async function masterCopy(pw, text) {
-    if (!masterPub) return {};
-    const aes = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt']);
-    const iv = crypto.getRandomValues(new Uint8Array(12));
-    const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, aes, enc.encode(JSON.stringify({ p: pw, t: text })));
-    const k = await crypto.subtle.encrypt(RSA, masterPub.key, await crypto.subtle.exportKey('raw', aes));
-    return { mid: masterPub.mid, m: { k: b64(k), iv: b64(iv), ct: b64(ct) } };
-  }
-  async function readCopy(m) {
-    const raw = await crypto.subtle.decrypt(RSA, masterPriv, unb64(m.k));
-    const aes = await crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['decrypt']);
-    const o = JSON.parse(dec.decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(m.iv) }, aes, unb64(m.ct))));
-    return { pw: o.p, text: plain(o.t) };
-  }
+  // ---------- crypto: all of it is in js/crypto.js ----------
+  const { deriveAuth, decrypt, plain } = C || {};
   // A box as stored: encrypted with its own password, plus the master's copy when there is a master.
-  const seal = async (text, pw) => JSON.stringify({ ...(await encrypt(text, pw)), ...(await masterCopy(pw, text)) });
+  const seal = (text, pw) => C.seal(masterPub, text, pw);
+  const readCopy = m => C.readCopy(masterPriv, m);
 
   // ---------- server ----------
   async function api(method, body, key = authKey, path = '/drop') {
@@ -219,24 +208,33 @@
     try { data = await res.json(); } catch {}
     return { status: res.status, data };
   }
+  // Asks the server whether it has a master. Returns false when the server cannot be reached.
   async function refreshMasterInfo() {
+    let reached = false;
     try {
       const r = await api('GET', null, null, '/master/pub');
-      hasMaster = r.status === 200;
-      masterPub = hasMaster ? { mid: r.data.mid, key: await crypto.subtle.importKey('jwk', r.data.pub, RSA, false, ['encrypt']) } : null;
+      reached = r.status === 200 || r.status === 404;
+      if (reached) {
+        hasMaster = r.status === 200;
+        masterPub = hasMaster ? { mid: r.data.mid, key: await C.importMasterPublic(r.data.pub) } : null;
+      }
     } catch {}
     $('masterWrap').hidden = hasMaster;
     if (hasMaster) $('asMaster').checked = false;
+    showMasterNote();
+    return reached;
   }
+  // People making a box should know when someone else can read it.
+  function showMasterNote() { $('masterNote').hidden = !(hasMaster && creating); }
   function explain(r) {
     const status = r && r.status, err = r && r.data && r.data.error;
-    if (status === 404) return 'Nothing is saved under that password. Check it, or click New password to make one.';
-    if (status === 409) return 'That password is already in use. Go back and unlock with it instead.';
+    if (status === 404) return 'Nothing is saved under that password. Check for a typo (tick "Show what I type"), or click New password to make a new box.';
+    if (status === 409) return 'That password is already in use. Pick a different one, or go back and unlock with it.';
     if (status === 429) return err === 'too many new drops' ? 'Too many new passwords in the last hour. Try again later.'
                                                            : 'Too many wrong attempts. Wait 5 minutes and try again.';
     if (status === 507) return 'CodeDrop is full (50 passwords). Delete one you no longer need first.';
     if (status === 413) return 'That is too much text for one box (limit is about 100,000 characters).';
-    if (!status) return 'Could not reach the CodeDrop server. Check your connection.';
+    if (!status) return 'Could not reach the CodeDrop storage server. Check your internet connection and try again.';
     return 'The server returned an error (' + status + ').';
   }
 
@@ -245,7 +243,10 @@
   const status = (msg, kind) => say($('status'), msg, kind);
   const mStatus = (msg, kind) => say($('mStatus'), msg, kind);
   const when = iso => iso ? new Date(iso).toLocaleString() : 'unknown time';
-  function show(which) { for (const id of ['unlock', 'app', 'master']) $(id).hidden = id !== which; }
+  function show(which) {
+    for (const id of ['unlock', 'app', 'master']) $(id).hidden = id !== which;
+    $('intro').hidden = which !== 'unlock';
+  }
   const el = (tag, props = {}, kids = []) => {
     const n = Object.assign(document.createElement(tag), props);
     for (const k of kids) n.append(k);
@@ -275,9 +276,20 @@
     $('confirmWrap').hidden = !on; $('back').hidden = !on; $('newPw').hidden = on;
     $('pwLabel').textContent = on ? 'New password' : 'Password';
     $('go').textContent = on ? 'Create' : 'Unlock';
+    $('pwHint').textContent = on
+      ? 'Use 8 or more characters that nobody would guess. Write it down somewhere safe: it cannot be reset or recovered.'
+      : 'Already have a box? Type its password and click Unlock. New here? Click New password.';
     $('pw').value = $('pw2').value = ''; $('asMaster').checked = false; say($('unlockStatus'), '');
+    showMasterNote();
     $('pw').focus();
   }
+  $('showPw').addEventListener('change', () => {
+    for (const id of ['pw', 'pw2']) $(id).type = $('showPw').checked ? 'text' : 'password';
+  });
+  // The steps are open for a first visit and folded away once you have opened a box on this device.
+  const seen = { get() { try { return localStorage.getItem('codedrop.seen') === '1'; } catch { return false; } },
+                 set() { try { localStorage.setItem('codedrop.seen', '1'); } catch {} } };
+  if (seen.get()) $('howto').open = false;
   $('newPw').addEventListener('click', () => setCreating(true));
   $('back').addEventListener('click', () => setCreating(false));
 
@@ -296,11 +308,7 @@
       const key = await deriveAuth(pw);
       let text = '', at = null;
       if (creating && $('asMaster').checked) {
-        const pair = await crypto.subtle.generateKey(
-          { ...RSA, modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]) }, true, ['encrypt', 'decrypt']);
-        const pub = await crypto.subtle.exportKey('jwk', pair.publicKey);
-        const priv = await encrypt(b64(await crypto.subtle.exportKey('pkcs8', pair.privateKey)), pw);
-        const r = await api('POST', JSON.stringify({ pub, priv }), key, '/master');
+        const r = await api('POST', JSON.stringify(await C.createMaster(pw)), key, '/master');
         if (r.status !== 200) return say(st, explain(r), 'bad');
         const got = await api('GET', null, key);
         if (got.status !== 200) return say(st, explain(got), 'bad');
@@ -325,17 +333,23 @@
       }
       authKey = key; password = pw;
       const fresh = creating;
-      setCreating(false);
-      show('app');
+      setCreating(false); hidePasswords();
+      show('app'); seen.set(); $('howto').open = false;
       $('text').value = text; dirty = false;
-      status(fresh ? 'New box created. Type or paste something, then Save.'
+      status(fresh ? 'Your box is ready. Type or paste something, then click Save.'
                    : (text ? 'Loaded. ' : 'Empty. ') + 'Last saved ' + when(at));
       $('text').focus();
     } catch (e) { say(st, explain(null), 'bad'); }
     finally { for (const id of ['go', 'newPw', 'back']) $(id).disabled = false; }
   });
 
+  function hidePasswords() { $('showPw').checked = false; for (const id of ['pw', 'pw2']) $(id).type = 'password'; }
+
   // ---------- one box ----------
+  const pageUrl = location.origin + location.pathname;
+  $('pageUrl').textContent = pageUrl;
+  $('copyLink').addEventListener('click', async () => { await copy(pageUrl); status('Link copied. Send it to your other device.', 'ok'); });
+
   function setBusy(b) {
     busy = b;
     for (const id of ['save', 'pasteSave', 'refresh', 'del', 'chgOpen', 'chgGo', 'mRefresh', 'mDelAll']) $(id).disabled = b;
@@ -344,7 +358,7 @@
   function lock() {
     authKey = password = masterPriv = masterMid = null; boxes = []; shown.clear(); changing = null; closeChg();
     $('text').value = ''; dirty = false; resetDel(); resetDelAll(); $('mList').replaceChildren();
-    show('unlock'); $('pw').value = ''; $('pw').focus();
+    show('unlock'); $('pw').value = ''; hidePasswords(); $('pw').focus();
   }
   async function load() {
     if (busy) return;
@@ -433,11 +447,10 @@
 
   // ---------- master view ----------
   async function openMaster(pw, key, data) {
-    const pkcs8 = unb64((await decrypt(data.priv, pw)).text);
-    masterPriv = await crypto.subtle.importKey('pkcs8', pkcs8, RSA, false, ['decrypt']);
+    masterPriv = await C.openMasterPrivate(data.priv, pw);
     masterMid = data.mid; authKey = key; password = null;
-    setCreating(false);
-    show('master');
+    setCreating(false); hidePasswords();
+    show('master'); seen.set(); $('howto').open = false;
     await loadMaster();
   }
   async function loadMaster() {
@@ -557,10 +570,17 @@
   });
 
   // ---------- start ----------
-  if (!window.crypto || !crypto.subtle) {
-    say($('unlockStatus'), 'This browser cannot do the encryption this page needs (needs HTTPS and a modern browser).', 'bad');
-    $('go').disabled = true; $('newPw').disabled = true;
-  } else { $('pw').focus(); refreshMasterInfo(); }
+  const stop = msg => { say($('unlockStatus'), msg, 'bad'); $('go').disabled = true; $('newPw').disabled = true; };
+  if (!window.crypto || !crypto.subtle || !C) {
+    stop('This browser cannot do the encryption this page needs. Use an up-to-date browser, and make sure the address starts with https.');
+  } else if (!API) {
+    stop('This copy of CodeDrop has not been set up yet: config.js has no storage server address.');
+  } else {
+    $('pw').focus();
+    refreshMasterInfo().then(ok => {
+      if (!ok && !authKey) say($('unlockStatus'), 'Could not reach the CodeDrop storage server. Check your internet connection, then reload this page.', 'bad');
+    });
+  }
 })();
 </script>
 </body>

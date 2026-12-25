@@ -1,0 +1,45 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Python ${{ matrix.python }}, Node ${{ matrix.node }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - python: "3.9"
+            node: "20"
+          - python: "3.13"
+            node: "22"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+
+      - name: Encryption and project checks (no dependencies)
+        run: npm run test:unit
+
+      - name: Storage server (no dependencies)
+        run: npm run test:server
+
+      - name: Install the test browser
+        run: npm ci
+
+      - name: The real page against the real server
+        run: npm run test:e2e
