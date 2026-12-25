@@ -111,7 +111,7 @@ The page must be served over HTTPS (or from `localhost` while developing). Brows
 
 ### 2. The storage server
 
-`server/server.py` needs Python 3.9 or newer and nothing else. It listens on `127.0.0.1` only, so it must sit behind something that provides HTTPS.
+`server/server.py` needs Python 3.11 or newer and nothing else. It listens on `127.0.0.1` only, so it must sit behind something that provides HTTPS.
 
 On a Linux machine with systemd:
 
@@ -173,8 +173,8 @@ drop.example.com {
 ## Developing and testing
 
 ```bash
-npm run test:unit      # encryption and project checks. Needs only Node 20+
-npm run test:server    # the storage server. Needs only Python 3.9+
+npm run test:unit      # encryption and project checks. Needs only Node 22+
+npm run test:server    # the storage server. Needs only Python 3.11+
 npm install            # once, to get the simulated browser used below
 npm run test:e2e       # the real page driving the real server
 npm test               # all three

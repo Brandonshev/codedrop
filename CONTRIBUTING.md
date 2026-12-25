@@ -28,7 +28,7 @@ Keep these in mind, because changes that go against them are unlikely to be acce
 
 ## Getting set up
 
-You need Node 20 or newer and Python 3.9 or newer.
+You need Node 22 or newer and Python 3.11 or newer. Those are the oldest versions the tests run on.
 
 ```bash
 git clone https://github.com/YOUR-NAME/codedrop
